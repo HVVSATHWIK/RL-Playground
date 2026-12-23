@@ -1,10 +1,44 @@
 @import "tailwindcss";
 
-body {
-  margin: 0;
-  font-family: system-ui, -apple-system, sans-serif;
-}
+/* A phone held sideways. */
+@custom-variant short (@media (max-height: 500px) and (max-width: 1023px));
 
-#root {
-  min-height: 100vh;
+@font-face {
+  font-family: Archivo;
+  src: url("/archivo.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@theme {
+  --font-sans: Archivo, system-ui, sans-serif;
+  --color-hall: #1b1430;
+  --color-panel: #281e45;
+  --color-line: #43356b;
+  --color-ink: #f6f0ff;
+  --color-soft: #bfb2de;
+  --color-akane: #ff5a4f;
+  --color-ai: #4f8dff;
+  --color-gold: #ffc93c;
+}
+body { margin: 0; background: var(--color-hall); color: var(--color-ink); font-family: var(--font-sans); }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; opacity: .45; }
+:focus-visible { outline: 3px solid var(--color-gold); outline-offset: 2px; }
+
+.go { border-radius: 10px; background: var(--color-gold); color: #241600; font-weight: 800; padding: .7rem 1.1rem; }
+.go:hover:not(:disabled) { background: #ffd968; }
+.quiet { border-radius: 10px; border: 1px solid var(--color-line); color: var(--color-ink); font-weight: 650; padding: .65rem 1rem; }
+.quiet:hover:not(:disabled) { border-color: var(--color-soft); }
+.pick { display: block; width: 100%; text-align: left; border-radius: 10px; border: 1px solid var(--color-line); padding: .6rem .8rem; }
+.pick:hover { border-color: var(--color-soft); }
+.pick[aria-pressed="true"] { border-color: var(--color-gold); background: rgb(255 201 60 / .12); }
+input[type="range"] { width: 100%; accent-color: var(--color-gold); }
+select { width: 100%; border-radius: 10px; border: 1px solid var(--color-line); background: var(--color-hall); color: var(--color-ink); padding: .6rem .7rem; font-weight: 650; }
+
+.pad { touch-action: none; user-select: none; -webkit-user-select: none; border-radius: 14px; background: var(--color-panel); border: 1px solid var(--color-line); font-weight: 750; min-height: 58px; }
+.pad[data-on="true"] { background: var(--color-gold); color: #241600; border-color: var(--color-gold); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .pop { animation: pop .28s cubic-bezier(.2, 1.6, .4, 1); }
+  @keyframes pop { from { transform: scale(.6); opacity: 0; } }
 }
