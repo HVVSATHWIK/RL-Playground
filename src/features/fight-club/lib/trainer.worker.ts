@@ -5,6 +5,8 @@ import { Trainer, duel } from './trainer';
 
 export interface Progress {
   type: 'progress';
+  /** Which robot this is about, in case the person has switched since. */
+  robot: string;
   rounds: number;
   params: number[];
   exploring: number;
@@ -13,16 +15,19 @@ export interface Progress {
   perSecond: number;
   /** Set when a fresh test against the Contender was just run. */
   test?: { round: number; wins: number };
+  /** Share of rounds won against the Champion, once it is good enough to try. */
+  champion?: number;
 }
 export type Command =
   | { type: 'start'; weights: RewardWeights; learningRate: number }
   | { type: 'pause' }
   | { type: 'settings'; weights: RewardWeights; learningRate: number }
-  | { type: 'load'; params: number[]; rounds: number }
-  | { type: 'reset' };
+  | { type: 'load'; robot: string; params: number[]; rounds: number }
 
 let trainer = new Trainer();
 let running = false;
+let robot = '';
+let champion: number | undefined;
 let session = 0;
 let lastTest = -1;
 const send = (m: Progress) => self.postMessage(m);
@@ -35,7 +40,7 @@ function apply(weights: RewardWeights, learningRate: number) {
 function report(perSecond: number, test?: Progress['test']) {
   const a = trainer.agent;
   send({
-    type: 'progress', rounds: a.episodesTrained, params: Array.from(a.qNetwork.params), exploring: a.epsilon,
+    type: 'progress', robot, champion, rounds: a.episodesTrained, params: Array.from(a.qNetwork.params), exploring: a.epsilon,
     loss: a.lastLoss, memories: a.replayBuffer.size(), perSecond, test,
   });
 }
@@ -44,6 +49,7 @@ function examine(): Progress['test'] {
   const a = trainer.agent;
   lastTest = a.episodesTrained;
   const { wins } = duel((s, o) => a.chooseAction(s, o, true).action, (s, o) => think('contender', s, o).action, 40);
+  champion = wins >= 36 ? duel((s, o) => a.chooseAction(s, o, true).action, (s, o) => think('champion', s, o).action, 24).wins / 24 : undefined;
   return { round: a.episodesTrained, wins: wins / 40 };
 }
 
@@ -77,8 +83,10 @@ self.addEventListener('message', (e: MessageEvent<Command>) => {
     running = false;
     session++;
     lastTest = -1;
+    champion = undefined;
+    robot = m.robot;
     trainer = new Trainer();
-    if (m.type === 'load') {
+    if (m.rounds > 0) {
       trainer.agent.loadParams(m.params, m.rounds);
       // Carry on exploring a little, so a loaded robot can still improve.
       const a: DQNAgent = trainer.agent;

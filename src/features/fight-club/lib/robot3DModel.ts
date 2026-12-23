@@ -288,6 +288,10 @@ export class Robot3DModel {
     this.group.add(this.shadowMesh);
   }
 
+  setAccent(color: string) {
+    this.accentMaterial.color.set(color);
+  }
+
   updatePose(fighter: FighterState, opponent: FighterState, delta: number) {
     this.time += delta * 6.5;
 
