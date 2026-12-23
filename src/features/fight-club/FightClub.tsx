@@ -1,196 +1,90 @@
-import { useEffect, useRef } from 'react';
-import { Swords, Activity, Box, Layers } from 'lucide-react';
+import { useEffect } from 'react';
+import { Box, Square, Volume2, VolumeX } from 'lucide-react';
 import { useFightStore, type RoboMode } from './stores/fightStore';
+import { TICK_MS } from './lib/fighter';
+import { globalKeyboardController } from './lib/keyboardController';
 import { ArenaCanvas } from './components/ArenaCanvas';
 import { Arena3DCanvas } from './components/Arena3DCanvas';
-import { HumanFightPanel } from './components/HumanFightPanel';
+import { Hud } from './components/Hud';
+import { HumanFightPanel, TouchPad } from './components/HumanFightPanel';
 import { TrainingStudio } from './components/TrainingStudio';
 import { BenchmarkEval } from './components/BenchmarkEval';
-import { ModelVault } from './components/ModelVault';
 import { FightControls } from './components/FightControls';
 import { FightStats } from './components/FightStats';
-import { InfoBanner } from '../../components/InfoBanner';
-import { globalKeyboardController } from './lib/keyboardController';
 import { AlgorithmWorkings } from './components/AlgorithmWorkings';
 
-export function FightClub() {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+const TABS: [RoboMode, string][] = [['fight', 'Fight'], ['train', 'Train'], ['test', 'Test'], ['watch', 'Watch']];
 
-  const { mode, setMode, view3D, toggle3D } = useFightStore();
+export function FightClub() {
+  const { mode, setMode, view3D, setView3D, muted, setMuted, restore } = useFightStore();
+
+  useEffect(() => { void restore(); }, [restore]);
 
   useEffect(() => {
-    if (mode === 'dojo') {
-      globalKeyboardController.attach();
-    }
-    return () => {
-      globalKeyboardController.detach();
-    };
+    if (mode !== 'fight') return;
+    globalKeyboardController.attach();
+    return () => globalKeyboardController.detach();
   }, [mode]);
 
-  // Fixed-timestep physics accumulator so 1x Dojo/Spectator bouts run at a crisp martial-arts cadence (~18Hz)
-  // while 3D rendering interpolates at 60 FPS, and Turbo Training (20x-100x) runs uncapped multi-steps per frame!
+  // The fight runs on its own steady clock, so it plays the same on every screen.
   useEffect(() => {
-    let animId: number;
-    let lastTick = performance.now();
-    let accumulator = 0;
-    const BASE_STEP_MS = 52; // ~19 physics steps/sec at 1x real-time speed
-
+    let id = 0, last = performance.now(), owed = 0;
     const loop = (now: number) => {
-      const dt = Math.min(now - lastTick, 200);
-      lastTick = now;
-
-      const state = useFightStore.getState();
-      if (state.runState === 'running') {
-        const spd = state.speed;
-        if (spd <= 2) {
-          accumulator += dt * spd;
-          let stepsRun = 0;
-          while (accumulator >= BASE_STEP_MS && stepsRun < 4) {
-            state.step();
-            accumulator -= BASE_STEP_MS;
-            stepsRun++;
-          }
-        } else {
-          accumulator = 0;
-          const batchSteps = Math.min(spd, 100);
-          for (let i = 0; i < batchSteps; i++) {
-            state.step();
-          }
-        }
-      } else {
-        accumulator = 0;
+      owed += Math.min(now - last, 200) * useFightStore.getState().speed;
+      last = now;
+      if (useFightStore.getState().runState !== 'running') owed = 0;
+      for (let n = 0; owed >= TICK_MS && n < 8; n++) {
+        useFightStore.getState().step();
+        owed -= TICK_MS;
       }
-      animId = requestAnimationFrame(loop);
+      id = requestAnimationFrame(loop);
     };
-
-    animId = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(animId);
+    id = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(id);
   }, []);
 
-  const modeTabs: { id: RoboMode; label: string; icon: any; desc: string }[] = [
-    { id: 'dojo', label: 'Dojo', desc: 'Human vs AI', icon: Swords },
-    { id: 'train', label: 'DQN Studio', desc: 'Neural Training', icon: Activity },
-  ];
-
   return (
-    <div className="h-full flex flex-col bg-slate-50 text-slate-800">
-      {/* Top Robo-Dojo Navigation Bar */}
-      <div className="bg-white border-b border-blue-100 px-5 py-2.5 flex items-center justify-between shadow-xs">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center text-white shadow-sm shadow-blue-500/25">
-              <Swords size={18} />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-extrabold text-blue-950 text-sm tracking-tight">ROBO-DOJO</span>
-                <span className="text-[10px] text-blue-700 font-semibold px-2 py-0.5 rounded-full bg-blue-50 border border-blue-200">
-                  3D Physics & Deep Q-Learning Lab
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-500 hidden sm:block">
-                Reinforcement Learning Lab
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* Right Header Controls: Mode Tabs & 3D Toggle */}
-        <div className="flex items-center gap-2.5">
-          <button
-            onClick={toggle3D}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
-              view3D
-                ? 'bg-blue-50 border-blue-300 text-blue-800 shadow-xs'
-                : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-            }`}
-            title="Toggle between Hardware-Accelerated 3D Mecha Models and 2D Canvas"
-          >
-            {view3D ? <Box size={14} className="text-blue-600" /> : <Layers size={14} className="text-slate-500" />}
-            <span>{view3D ? '3D Mecha View' : '2D Classic View'}</span>
+    <div className="flex min-h-dvh flex-col lg:h-dvh">
+      <header className="flex flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3">
+        <h1 className="text-xl font-black tracking-tight">Robo-Dojo</h1>
+        <nav className="order-last flex w-full gap-1 sm:order-none sm:w-auto" aria-label="Sections">
+          {TABS.map(([id, label]) => (
+            <button
+              key={id} aria-current={mode === id ? 'page' : undefined} onClick={() => setMode(id)}
+              className={`flex-1 rounded-lg px-4 py-2 font-bold sm:flex-none ${mode === id ? 'bg-ink text-hall' : 'text-soft hover:text-ink'}`}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+        <div className="ml-auto flex gap-1">
+          <button className="flex items-center gap-2 rounded-lg px-3 py-2 text-soft hover:text-ink" onClick={() => setView3D(!view3D)}>
+            {view3D ? <Square size={18} /> : <Box size={18} />}<span className="text-sm font-semibold">{view3D ? 'Flat view' : '3D view'}</span>
           </button>
-
-          <div className="flex gap-1.5 bg-blue-50/70 p-1 rounded-xl border border-blue-100">
-            {modeTabs.map((tab) => {
-              const Icon = tab.icon;
-              const active = mode === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => setMode(tab.id)}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                    active
-                      ? 'bg-blue-600 text-white shadow-sm shadow-blue-500/25'
-                      : 'text-slate-600 hover:text-blue-900 hover:bg-white/80'
-                  }`}
-                >
-                  <Icon size={14} />
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
-          </div>
+          <button className="rounded-lg p-2 text-soft hover:text-ink" aria-label={muted ? 'Turn sound on' : 'Turn sound off'} onClick={() => setMuted(!muted)}>
+            {muted ? <VolumeX size={20} /> : <Volume2 size={20} />}
+          </button>
         </div>
-      </div>
+      </header>
 
-      {/* Main Layout Container */}
-      <div className="flex-1 flex overflow-hidden">
-        {/* Left Sidebar: Active Mode Controls */}
-        <div className="w-80 border-r border-blue-100 overflow-y-auto p-4 flex flex-col gap-4 bg-white shrink-0 shadow-xs">
-          {mode === 'dojo' && <HumanFightPanel />}
-          {mode === 'train' && (
-            <>
-              <TrainingStudio />
-              <ModelVault />
-            </>
-          )}
-          {mode === 'eval' && (
-            <>
-              <BenchmarkEval />
-              <ModelVault />
-            </>
-          )}
-          {mode === 'showtime' && <FightControls />}
-
-          {/* Quick Onboarding / Rule Guide */}
-          <div className="mt-auto pt-2 border-t border-blue-100">
-            <InfoBanner title="Robo-Dojo Physics & Combat Rules" variant="legend" defaultOpen={false}>
-              <div className="text-[11px] space-y-1.5 text-slate-600">
-                <p>
-                  <strong className="text-blue-700">Punches [J / Space]:</strong> 10 Damage, 56px Range, alternating lead jab & rear cross.
-                </p>
-                <p>
-                  <strong className="text-purple-700">Kicks [K / E]:</strong> 15 Damage, 76px Range, kinetic jump kick that shatters low-stamina guards.
-                </p>
-                <p>
-                  <strong className="text-emerald-700">Blocks [Shift]:</strong> Absorbs 80% strike damage using the 3D geodesic shield dome.
-                </p>
-                <p>
-                  <strong className="text-sky-700">3D Dodge [Alt / Q]:</strong> Jet-assisted backstep + Z-axis lateral sidestep with full I-frames.
-                </p>
-              </div>
-            </InfoBanner>
+      {mode === 'test' ? (
+        <main className="flex-1 lg:overflow-y-auto"><BenchmarkEval /></main>
+      ) : (
+        <main className="flex min-h-0 flex-1 flex-col lg:flex-row">
+          <div className="flex min-w-0 flex-1 flex-col">
+            <div className="relative h-[46dvh] min-h-72 overflow-hidden short:h-[calc(100dvh-150px)] short:min-h-0 lg:h-auto lg:min-h-0 lg:flex-1">
+              {view3D ? <Arena3DCanvas /> : <ArenaCanvas />}
+              <Hud />
+            </div>
+            {mode === 'fight' && <TouchPad />}
+            <div className="bg-panel"><FightStats /></div>
           </div>
-        </div>
-
-        {/* Center: Arena & Live Combat Stage */}
-        <div className="flex-1 flex flex-col overflow-hidden bg-slate-100/60">
-          <div className="flex-1 min-h-0 p-4 flex items-center justify-center">
-            {view3D ? <Arena3DCanvas /> : <ArenaCanvas ref={canvasRef} />}
-          </div>
-
-          <div className="h-44 border-t border-blue-100 p-3.5 bg-white shadow-xs">
-            <FightStats />
-          </div>
-        </div>
-
-        {/* Right Pane: Algorithm Intelligence Inspector */}
-        {mode === 'showtime' && (
-          <div className="w-[480px] xl:w-[520px] border-l border-blue-100 overflow-y-auto p-4 bg-white shrink-0 shadow-xs flex flex-col gap-4">
+          <aside className="space-y-6 p-4 lg:w-88 lg:overflow-y-auto lg:p-5">
+            {mode === 'fight' ? <HumanFightPanel /> : mode === 'train' ? <TrainingStudio /> : <FightControls />}
             <AlgorithmWorkings />
-          </div>
-        )}
-      </div>
+          </aside>
+        </main>
+      )}
     </div>
   );
 }
