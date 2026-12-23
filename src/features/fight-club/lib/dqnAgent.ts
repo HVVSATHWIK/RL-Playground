@@ -1,462 +1,271 @@
-import { NeuralNetwork } from '../../../lib/nn/network';
-import { relu, linear } from '../../../lib/math/activations';
-import {
-  type FighterState,
-  type Action,
-  ACTIONS,
-  NUM_ACTIONS,
-  ARENA_WIDTH,
-  ARENA_DEPTH,
-  MAX_HP,
-  PUNCH_RANGE,
-  KICK_RANGE,
-} from './fighter';
+import * as F from './fighter';
+import { type FighterState, type Action, ACTIONS, NUM_ACTIONS, ARENA_WIDTH, canAct, fighterDistance, legalActions, visibleAttack } from './fighter';
+import { QNet, Adam, type NetShape } from './qnet';
 
-export const OBSERVATION_SIZE = 16;
+export const OBSERVATION_LABELS = [
+  'Distance', 'Distance (close up)', 'Room behind me', 'Room behind them', 'My health', 'Their health',
+  'My stamina', 'Their stamina', 'My recovery', 'Their recovery', 'My dodge timer', 'Their dodge timer',
+  'Punch coming', 'Kick coming', 'Time until it lands', 'They are stunned', 'They are blocking',
+  'They are dodging', 'In punch range', 'In kick range', 'Time left', 'Health lead', 'Their guard is weak', 'I can strike',
+] as const;
+export const OBSERVATION_SIZE = OBSERVATION_LABELS.length;
+export const NET_SHAPE: NetShape = { inputs: OBSERVATION_SIZE, hidden: [64, 64], actions: NUM_ACTIONS };
 
-/**
- * Extracts a side-invariant (ego-centric) 16-dimensional continuous feature vector
- * so the trained Q-network generalizes identically whether playing as Red (left) or Blue (right).
- */
-export function extractObservation(self: FighterState, opponent: FighterState): number[] {
-  const onLeft = self.x <= opponent.x;
-  const egoSelfX = onLeft ? self.x / ARENA_WIDTH : (ARENA_WIDTH - self.x) / ARENA_WIDTH;
-  const egoOppX = onLeft ? opponent.x / ARENA_WIDTH : (ARENA_WIDTH - opponent.x) / ARENA_WIDTH;
+const unit = (v: number) => Math.max(0, Math.min(1, v));
 
-  const normSelfZ = Math.max(0, Math.min(1, (self.z + ARENA_DEPTH / 2) / ARENA_DEPTH));
-  const normSelfHp = Math.max(0, Math.min(1, self.hp / MAX_HP));
-
-  const normOppZ = Math.max(0, Math.min(1, (opponent.z + ARENA_DEPTH / 2) / ARENA_DEPTH));
-  const normOppHp = Math.max(0, Math.min(1, opponent.hp / MAX_HP));
-
-  const dx = Math.abs(opponent.x - self.x);
-  const dz = (opponent.z - self.z) * 0.35;
-  const dist = Math.sqrt(dx * dx + dz * dz);
-  const normDist = Math.max(0, Math.min(1, dist / ARENA_WIDTH));
-
-  const inPunchRange = dist <= PUNCH_RANGE ? 1 : 0;
-  const inKickRange = dist <= KICK_RANGE ? 1 : 0;
-  const hpAdvantage = Math.max(-1, Math.min(1, (self.hp - opponent.hp) / MAX_HP));
-
-  const selfReady = self.cooldown <= 0 ? 1 : 0;
-  const selfBlocking = self.isBlocking ? 1 : 0;
-  const selfStunned = self.animState === 'stunned' ? 1 : 0;
-
-  const oppBlocking = opponent.isBlocking ? 1 : 0;
-  const oppAttacking = opponent.animState === 'punching' || opponent.animState === 'kicking' ? 1 : 0;
-  const oppThreat = oppAttacking && dist <= KICK_RANGE + 20 ? 1 : 0;
-
+/** What the network sees: 24 numbers from the fighter's own side, so left and right look the same. */
+export function extractObservation(self: FighterState, opp: FighterState): number[] {
+  const left = self.x <= opp.x;
+  const d = fighterDistance(self, opp);
+  const seen = visibleAttack(opp);
+  const hidden = opp.attack !== null && seen === null; // too early to notice
   return [
-    egoSelfX,
-    normSelfZ,
-    normSelfHp,
-    egoOppX,
-    normOppZ,
-    normOppHp,
-    normDist,
-    inPunchRange,
-    inKickRange,
-    hpAdvantage,
-    selfReady,
-    selfBlocking,
-    selfStunned,
-    oppBlocking,
-    oppAttacking,
-    oppThreat,
+    unit(d / 500),
+    unit((d - 44) / 90),
+    unit((left ? self.x : ARENA_WIDTH - self.x) / 400),
+    unit((left ? ARENA_WIDTH - opp.x : opp.x) / 400),
+    self.hp / F.MAX_HP,
+    opp.hp / F.MAX_HP,
+    self.stamina / F.MAX_STAMINA,
+    opp.stamina / F.MAX_STAMINA,
+    unit(self.cooldown / F.KICK_COOLDOWN),
+    hidden ? 0 : unit(opp.cooldown / F.KICK_COOLDOWN),
+    self.dodgeCooldown / F.DODGE_COOLDOWN,
+    opp.dodgeCooldown / F.DODGE_COOLDOWN,
+    seen === 'punch' ? 1 : 0,
+    seen === 'kick' ? 1 : 0,
+    seen ? opp.windup / F.KICK_WINDUP : 0,
+    opp.animState === 'stunned' ? unit(opp.animTimer / F.GUARD_BREAK_STUN) : 0,
+    opp.isBlocking ? 1 : 0,
+    opp.dodgeTimer / F.DODGE_TICKS,
+    d <= F.PUNCH_RANGE ? 1 : 0,
+    d <= F.KICK_RANGE ? 1 : 0,
+    unit(self.clock / F.ROUND_TICKS),
+    (self.hp - opp.hp) / F.MAX_HP,
+    opp.stamina < F.GUARD_BREAK_STAMINA ? 1 : 0,
+    self.cooldown <= 0 && self.stamina >= F.PUNCH_STAMINA ? 1 : 0,
   ];
 }
 
+/** Bit per action. Actions 0 and 1 are "back" and "forward" inside the network. */
+export function legalMask(self: FighterState): number {
+  return legalActions(self).reduce((m, ok, i) => (ok ? m | (1 << i) : m), 0);
+}
+
+/** Swaps left/right for back/forward when standing on the right. Works both ways. */
+export function mirrorAction(index: number, self?: FighterState, opp?: FighterState): number {
+  return index < 2 && self && opp && self.x > opp.x ? 1 - index : index;
+}
+
 export interface Transition {
-  state: number[];
+  state: ArrayLike<number>;
   action: number;
   reward: number;
-  nextState: number[];
-  done: boolean;
+  nextState: ArrayLike<number>;
+  /** 0 ends the round; otherwise gamma to the power of the ticks that passed. */
+  discount: number;
+  nextMask: number;
 }
 
 export class ReplayBuffer {
-  capacity: number;
-  buffer: Transition[];
-  position: number;
+  readonly capacity: number;
+  private s: Float32Array;
+  private n: Float32Array;
+  private a: Uint8Array;
+  private m: Uint8Array;
+  private r: Float32Array;
+  private g: Float32Array;
+  private count = 0;
+  private head = 0;
+  private readonly width: number;
 
-  constructor(capacity = 5000) {
+  constructor(capacity = 60000, width = OBSERVATION_SIZE) {
     this.capacity = capacity;
-    this.buffer = [];
-    this.position = 0;
+    this.width = width;
+    this.s = new Float32Array(capacity * width);
+    this.n = new Float32Array(capacity * width);
+    this.a = new Uint8Array(capacity);
+    this.m = new Uint8Array(capacity);
+    this.r = new Float32Array(capacity);
+    this.g = new Float32Array(capacity);
   }
-
-  push(transition: Transition): void {
-    if (this.buffer.length < this.capacity) {
-      this.buffer.push(transition);
-    } else {
-      this.buffer[this.position] = transition;
+  push(t: Transition) {
+    const i = this.head;
+    this.s.set(t.state, i * this.width);
+    this.n.set(t.nextState, i * this.width);
+    this.a[i] = t.action;
+    this.m[i] = t.nextMask;
+    this.r[i] = t.reward;
+    this.g[i] = t.discount;
+    this.head = (i + 1) % this.capacity;
+    if (this.count < this.capacity) this.count++;
+  }
+  size() { return this.count; }
+  clear() { this.count = this.head = 0; }
+  sample(k: number) {
+    const w = this.width;
+    const out = {
+      count: k, states: new Float32Array(k * w), next: new Float32Array(k * w), actions: new Uint8Array(k),
+      masks: new Uint8Array(k), rewards: new Float32Array(k), discounts: new Float32Array(k),
+    };
+    for (let j = 0; j < k; j++) {
+      const i = Math.floor(Math.random() * this.count);
+      out.states.set(this.s.subarray(i * w, i * w + w), j * w);
+      out.next.set(this.n.subarray(i * w, i * w + w), j * w);
+      out.actions[j] = this.a[i];
+      out.masks[j] = this.m[i];
+      out.rewards[j] = this.r[i];
+      out.discounts[j] = this.g[i];
     }
-    this.position = (this.position + 1) % this.capacity;
-  }
-
-  sample(batchSize: number): Transition[] {
-    const size = this.buffer.length;
-    if (size === 0) return [];
-    const count = Math.min(batchSize, size);
-    const result: Transition[] = new Array(count);
-    for (let i = 0; i < count; i++) {
-      const idx = Math.floor(Math.random() * size);
-      result[i] = this.buffer[idx];
-    }
-    return result;
-  }
-
-  size(): number {
-    return this.buffer.length;
-  }
-
-  clear(): void {
-    this.buffer = [];
-    this.position = 0;
+    return out;
   }
 }
 
 export interface DQNConfig {
   learningRate: number;
-  gamma: number;
+  gamma: number; // per simulation tick
   epsilonStart: number;
   epsilonMin: number;
-  epsilonDecay: number;
+  /** Rounds over which exploration falls from start to minimum. */
+  epsilonRounds: number;
   batchSize: number;
-  targetUpdateFreq: number;
   tau: number;
   bufferCapacity: number;
 }
 
 export const DEFAULT_DQN_CONFIG: DQNConfig = {
-  learningRate: 0.008,
-  gamma: 0.95,
-  epsilonStart: 0.35,
+  learningRate: 0.0007,
+  gamma: 0.985,
+  epsilonStart: 1,
   epsilonMin: 0.05,
-  epsilonDecay: 0.992,
-  batchSize: 32,
-  targetUpdateFreq: 80,
-  tau: 0.2,
-  bufferCapacity: 5000,
+  epsilonRounds: 300,
+  batchSize: 64,
+  tau: 0.004,
+  bufferCapacity: 60000,
 };
 
-export interface SerializedDQN {
+export interface SavedBrain {
   format: 'robo-dojo-agent';
-  version: '1.0';
+  version: '2.0';
   name: string;
   timestamp: string;
-  architecture: {
-    inputSize: number;
-    hiddenLayers: number[];
-    outputSize: number;
-  };
-  weights: number[][][];
-  biases: number[][];
-  config: DQNConfig;
-  stats?: {
-    episodesTrained: number;
-    winRate: number;
-    avgReward: number;
-  };
+  shape: NetShape;
+  params: number[];
+  rounds: number;
+}
+
+export function bestLegal(q: ArrayLike<number>, mask: number, offset = 0): number {
+  let best = -1;
+  for (let i = 0; i < NUM_ACTIONS; i++) if (mask & (1 << i) && (best < 0 || q[offset + i] > q[offset + best])) best = i;
+  return best;
 }
 
 export class DQNAgent {
-  qNetwork: NeuralNetwork;
-  targetNetwork: NeuralNetwork;
+  qNetwork: QNet;
+  targetNetwork: QNet;
   replayBuffer: ReplayBuffer;
   config: DQNConfig;
   epsilon: number;
-  stepCount: number;
-  episodesTrained: number;
-  lastLoss: number;
-  lastTDError: number;
-  lastTargetQ: number;
-  lossHistory: number[];
-  recentRewards: number[];
+  updates = 0;
+  episodesTrained = 0;
+  lastLoss = 0;
+  private adam: Adam;
+  private grad: Float32Array;
 
   constructor(config: Partial<DQNConfig> = {}) {
     this.config = { ...DEFAULT_DQN_CONFIG, ...config };
     this.epsilon = this.config.epsilonStart;
-    this.stepCount = 0;
-    this.episodesTrained = 0;
-    this.lastLoss = 0;
-    this.lastTDError = 0;
-    this.lastTargetQ = 0;
-    this.lossHistory = [];
-    this.recentRewards = [];
-
-    const layerSizes = [OBSERVATION_SIZE, 32, 24, NUM_ACTIONS];
-    this.qNetwork = new NeuralNetwork(layerSizes, relu, linear);
+    this.qNetwork = new QNet(NET_SHAPE);
     this.targetNetwork = this.qNetwork.clone();
     this.replayBuffer = new ReplayBuffer(this.config.bufferCapacity);
+    this.adam = new Adam(this.qNetwork.size);
+    this.grad = new Float32Array(this.qNetwork.size);
   }
 
-  predict(state: number[]): number[] {
-    return this.qNetwork.forward(state);
-  }
-
-  predictTarget(state: number[]): number[] {
-    return this.targetNetwork.forward(state);
-  }
+  predict(state: ArrayLike<number>) { return this.qNetwork.predict(state); }
 
   /**
-   * Maps world action index (0=moveLeft, 1=moveRight) to ego-centric network index
-   * (0=retreat, 1=approach) when fighter is on the right side of the opponent.
+   * Picks an action. Q-values come back in screen order (left, right, punch, ...),
+   * whichever side the fighter is on.
    */
-  toEgoActionIdx(worldActionIdx: number, self?: FighterState, opponent?: FighterState): number {
-    if (!self || !opponent) return worldActionIdx;
-    if (self.x > opponent.x) {
-      if (worldActionIdx === 0) return 1; // moveLeft is approach when on right
-      if (worldActionIdx === 1) return 0; // moveRight is retreat when on right
-    }
-    return worldActionIdx;
+  chooseAction(self: FighterState, opp: FighterState, greedy = false): { action: Action; index: number; qValues: number[]; explored: boolean } {
+    const ego = this.predict(extractObservation(self, opp));
+    const qValues = ego.map((_, i) => ego[mirrorAction(i, self, opp)]);
+    if (!canAct(self)) return { action: 'idle', index: -1, qValues, explored: false };
+    const mask = legalMask(self);
+    const explored = !greedy && Math.random() < this.epsilon;
+    let ego_i: number;
+    if (explored) {
+      const pool = ACTIONS.map((_, i) => i).filter((i) => mask & (1 << i));
+      ego_i = pool[Math.floor(Math.random() * pool.length)];
+    } else ego_i = bestLegal(ego, mask);
+    const index = mirrorAction(ego_i, self, opp);
+    return { action: ACTIONS[index], index, qValues, explored };
   }
 
-  chooseAction(
-    state: number[],
-    greedy = false,
-    self?: FighterState,
-    opponent?: FighterState
-  ): {
-    action: Action;
-    actionIdx: number;
-    qValues: number[];
-    isExploration: boolean;
-  } {
-    const rawEgoQ = this.predict(state);
-    // Map ego Q-values [0=retreat, 1=approach] back to world [0=moveLeft, 1=moveRight]
-    const worldQ = [...rawEgoQ];
-    if (self && opponent && self.x > opponent.x) {
-      worldQ[0] = rawEgoQ[1]; // moveLeft = approach
-      worldQ[1] = rawEgoQ[0]; // moveRight = retreat
+  /** One Double DQN step: the live network picks the next action, the target network scores it. */
+  trainStep(): number | null {
+    const k = this.config.batchSize;
+    if (this.replayBuffer.size() < k * 8) return null;
+    const b = this.replayBuffer.sample(k);
+    const nextLive = this.qNetwork.forward(b.next, k);
+    const nextTarget = this.targetNetwork.forward(b.next, k);
+    const tape = this.qNetwork.tape(k);
+    const q = this.qNetwork.forward(b.states, k, tape);
+    const dQ = new Float32Array(q.length);
+    let loss = 0;
+    for (let j = 0; j < k; j++) {
+      const o = j * NUM_ACTIONS;
+      const next = b.discounts[j] > 0 ? nextTarget[o + bestLegal(nextLive, b.masks[j], o)] : 0;
+      const err = q[o + b.actions[j]] - (b.rewards[j] + b.discounts[j] * next);
+      loss += Math.abs(err) <= 1 ? 0.5 * err * err : Math.abs(err) - 0.5;
+      dQ[o + b.actions[j]] = Math.max(-1, Math.min(1, err)) / k;
     }
-
-    const qValues = [...worldQ];
-    const legalMask = [true, true, true, true, true, true];
-
-    if (self && opponent) {
-      if (self.animState === 'stunned') {
-        return { action: 'idle', actionIdx: -1, qValues, isExploration: false };
-      }
-      if (self.cooldown > 0 || self.stamina < 6) {
-        legalMask[2] = false;
-        legalMask[3] = false;
-      }
-      if ((self.dodgeCooldown || 0) > 0 || self.stamina < 10) {
-        legalMask[5] = false;
-      }
-      if ((self.consecutiveAttacks || 0) >= 3) {
-        qValues[2] -= 0.65;
-        qValues[3] -= 0.65;
-      }
-    }
-
-    const validIndices: number[] = [];
-    for (let i = 0; i < NUM_ACTIONS; i++) {
-      if (legalMask[i]) validIndices.push(i);
-    }
-    const eligibleIndices = validIndices.length > 0 ? validIndices : [0, 1];
-
-    if (!greedy && Math.random() < this.epsilon) {
-      const randomIdx = eligibleIndices[Math.floor(Math.random() * eligibleIndices.length)];
-      return {
-        action: ACTIONS[randomIdx],
-        actionIdx: randomIdx,
-        qValues: worldQ,
-        isExploration: true,
-      };
-    }
-
-    let bestIdx = eligibleIndices[0];
-    let bestVal = qValues[bestIdx];
-    for (const idx of eligibleIndices) {
-      if (qValues[idx] > bestVal) {
-        bestVal = qValues[idx];
-        bestIdx = idx;
-      }
-    }
-
-    return {
-      action: ACTIONS[bestIdx],
-      actionIdx: bestIdx,
-      qValues: worldQ,
-      isExploration: false,
-    };
+    this.qNetwork.backward(b.states, k, tape, dQ, this.grad);
+    this.adam.step(this.qNetwork.params, this.grad, this.config.learningRate);
+    this.targetNetwork.copyFrom(this.qNetwork, this.config.tau);
+    this.updates++;
+    return (this.lastLoss = loss / k);
   }
 
-  storeTransition(
-    state: number[],
-    action: number,
-    reward: number,
-    nextState: number[],
-    done: boolean,
-    self?: FighterState,
-    opponent?: FighterState
-  ): void {
-    const egoAct = this.toEgoActionIdx(action, self, opponent);
-    if (egoAct >= 0 && egoAct < NUM_ACTIONS) {
-      this.replayBuffer.push({ state, action: egoAct, reward, nextState, done });
-      // Immediate single-transition TD update so the robot learns from every single action
-      const curQ = this.predict(state);
-      let targetQ = reward;
-      if (!done) {
-        const nextTargetQ = this.predictTarget(nextState);
-        targetQ += this.config.gamma * Math.max(...nextTargetQ);
-      }
-      const err = Math.max(-4, Math.min(4, curQ[egoAct] - targetQ));
-      const grad = new Array(NUM_ACTIONS).fill(0);
-      grad[egoAct] = err;
-      this.qNetwork.backward(grad, this.config.learningRate);
-    }
-  }
-
-  trainStep(): { loss: number; tdError: number; targetQ: number } | null {
-    if (this.replayBuffer.size() < 16) {
-      return null;
-    }
-
-    const batch = this.replayBuffer.sample(Math.min(this.config.batchSize, this.replayBuffer.size()));
-    let totalLoss = 0;
-    let lastErr = 0;
-    let lastTgt = 0;
-
-    for (const transition of batch) {
-      const { state, action, reward, nextState, done } = transition;
-      const currentQ = this.predict(state);
-
-      let targetQ = reward;
-      if (!done) {
-        const nextTargetQ = this.predictTarget(nextState);
-        const maxNextTarget = Math.max(...nextTargetQ);
-        targetQ += this.config.gamma * maxNextTarget;
-      }
-
-      const currentVal = currentQ[action];
-      const error = currentVal - targetQ;
-      const clippedError = Math.max(-4, Math.min(4, error));
-
-      lastErr = targetQ - currentVal;
-      lastTgt = targetQ;
-      totalLoss += clippedError * clippedError;
-
-      const outputGradient = new Array(NUM_ACTIONS).fill(0);
-      outputGradient[action] = clippedError;
-
-      this.qNetwork.backward(outputGradient, this.config.learningRate);
-    }
-
-    const avgLoss = totalLoss / batch.length;
-    this.lastLoss = avgLoss;
-    this.lastTDError = lastErr;
-    this.lastTargetQ = lastTgt;
-
-    if (this.lossHistory.length >= 100) {
-      this.lossHistory.shift();
-    }
-    this.lossHistory.push(avgLoss);
-
-    this.stepCount++;
-
-    if (this.stepCount % this.config.targetUpdateFreq === 0) {
-      this.targetNetwork.copyWeightsFrom(this.qNetwork, this.config.tau);
-    }
-
-    return { loss: avgLoss, tdError: lastErr, targetQ: lastTgt };
-  }
-
-  decayEpsilon(): void {
-    this.epsilon = Math.max(this.config.epsilonMin, this.epsilon * this.config.epsilonDecay);
+  endRound() {
     this.episodesTrained++;
+    const { epsilonStart, epsilonMin, epsilonRounds } = this.config;
+    const done = Math.min(1, this.episodesTrained / epsilonRounds);
+    this.epsilon = epsilonStart + (epsilonMin - epsilonStart) * done;
   }
 
-  updateTargetNetworkHard(): void {
-    this.targetNetwork.copyWeightsFrom(this.qNetwork, 1.0);
-  }
-
-  reset(): void {
-    const layerSizes = [OBSERVATION_SIZE, 32, 24, NUM_ACTIONS];
-    this.qNetwork = new NeuralNetwork(layerSizes, relu, linear);
-    this.targetNetwork = this.qNetwork.clone();
-    this.replayBuffer.clear();
-    this.epsilon = this.config.epsilonStart;
-    this.stepCount = 0;
-    this.episodesTrained = 0;
-    this.lastLoss = 0;
-    this.lastTDError = 0;
-    this.lastTargetQ = 0;
-    this.lossHistory = [];
-    this.recentRewards = [];
-  }
-
-  exportToJSON(name = 'RoboDojo-Agent'): string {
-    const { weights, biases } = this.qNetwork.getWeightsAndBiases();
-    const avgRew =
-      this.recentRewards.length > 0
-        ? this.recentRewards.reduce((a, b) => a + b, 0) / this.recentRewards.length
-        : 0;
-
-    const data: SerializedDQN = {
-      format: 'robo-dojo-agent',
-      version: '1.0',
-      name,
-      timestamp: new Date().toISOString(),
-      architecture: {
-        inputSize: OBSERVATION_SIZE,
-        hiddenLayers: [32, 24],
-        outputSize: NUM_ACTIONS,
-      },
-      weights,
-      biases,
-      config: { ...this.config },
-      stats: {
-        episodesTrained: this.episodesTrained,
-        winRate: 0,
-        avgReward: Number(avgRew.toFixed(1)),
-      },
+  exportToJSON(name = 'My robot'): string {
+    const brain: SavedBrain = {
+      format: 'robo-dojo-agent', version: '2.0', name, timestamp: new Date().toISOString(),
+      shape: this.qNetwork.shape, params: Array.from(this.qNetwork.params, (v) => +v.toFixed(5)), rounds: this.episodesTrained,
     };
-
-    return JSON.stringify(data, null, 2);
+    return JSON.stringify(brain);
   }
 
-  importFromJSON(jsonString: string): { success: boolean; error?: string } {
+  importFromJSON(json: string): { success: boolean; error?: string } {
+    let d: SavedBrain;
     try {
-      const data = JSON.parse(jsonString) as SerializedDQN;
-      if (!data || data.format !== 'robo-dojo-agent') {
-        return { success: false, error: 'Invalid file format. Expected robo-dojo-agent format.' };
-      }
-      if (
-        !data.architecture ||
-        data.architecture.inputSize !== OBSERVATION_SIZE ||
-        data.architecture.outputSize !== NUM_ACTIONS
-      ) {
-        return {
-          success: false,
-          error: `Architecture mismatch. Expected input: ${OBSERVATION_SIZE}, output: ${NUM_ACTIONS}`,
-        };
-      }
-      if (!Array.isArray(data.weights) || !Array.isArray(data.biases)) {
-        return { success: false, error: 'Malformed weights or biases in model payload.' };
-      }
-      for (const layerW of data.weights) {
-        for (const row of layerW) {
-          for (const val of row) {
-            if (typeof val !== 'number' || isNaN(val) || !isFinite(val)) {
-              return { success: false, error: 'Model contains NaN or infinite weights.' };
-            }
-          }
-        }
-      }
-      this.qNetwork.setWeightsAndBiases(data.weights, data.biases);
-      this.targetNetwork.copyWeightsFrom(this.qNetwork, 1.0);
-      if (data.config) {
-        this.config = { ...this.config, ...data.config };
-      }
-      if (data.stats?.episodesTrained) {
-        this.episodesTrained = data.stats.episodesTrained;
-      }
-      return { success: true };
-    } catch (err: any) {
-      return { success: false, error: `Failed to parse JSON model: ${err.message}` };
+      d = JSON.parse(json);
+    } catch {
+      return { success: false, error: 'That file is not valid JSON.' };
     }
+    if (d?.format !== 'robo-dojo-agent') return { success: false, error: 'That is not a Robo-Dojo robot file.' };
+    if (d.version !== '2.0') return { success: false, error: 'That robot was saved by the old version and learned different rules. Please train a new one.' };
+    if (JSON.stringify(d.shape) !== JSON.stringify(NET_SHAPE)) return { success: false, error: 'That robot has a different brain size.' };
+    if (!Array.isArray(d.params) || d.params.length !== this.qNetwork.size || !d.params.every(Number.isFinite)) {
+      return { success: false, error: 'That robot file is damaged.' };
+    }
+    this.loadParams(d.params, d.rounds);
+    return { success: true };
+  }
+
+  loadParams(params: ArrayLike<number>, rounds = 0) {
+    this.qNetwork.params.set(params);
+    this.targetNetwork.copyFrom(this.qNetwork);
+    this.adam = new Adam(this.qNetwork.size);
+    this.replayBuffer.clear();
+    this.episodesTrained = Number.isFinite(rounds) ? rounds : 0;
+    this.epsilon = this.config.epsilonMin;
   }
 }

@@ -1,33 +1,13 @@
-import {
-  type FighterState,
-  type Action,
-  createFighter,
-  ARENA_WIDTH,
-  ARENA_DEPTH,
-  FLOOR_Y,
-  ROBOT_WIDTH,
-  ROBOT_HEIGHT,
-  MOVE_SPEED,
-  DODGE_SPEED,
-  PUNCH_RANGE,
-  KICK_RANGE,
-  PUNCH_DAMAGE,
-  KICK_DAMAGE,
-  BLOCK_REDUCTION,
-  PUNCH_COOLDOWN,
-  KICK_COOLDOWN,
-  BLOCK_DURATION,
-  STUN_DURATION,
-  MAX_STAMINA,
-  KNOCKBACK,
-  GRAVITY,
-} from './fighter';
+import * as F from './fighter';
+import { type FighterState, type Action, createFighter, fighterDistance, legalActions } from './fighter';
 
 export interface StepResult {
   redReward: number;
   blueReward: number;
   roundOver: boolean;
   winner: 'red' | 'blue' | 'draw' | null;
+  /** True when the clock ended the round, so the winner was decided on health. */
+  timeUp: boolean;
   redLanded: boolean;
   blueLanded: boolean;
   redDamage: number;
@@ -36,228 +16,193 @@ export interface StepResult {
   blueBlocked: boolean;
   redEvaded: boolean;
   blueEvaded: boolean;
+  /** Which strike resolved on this tick, landed or not. */
+  redStrike: 'punch' | 'kick' | null;
+  blueStrike: 'punch' | 'kick' | null;
 }
 
+/** What training pays for. 1 is the normal amount, 0 switches it off. */
 export interface RewardWeights {
-  aggression: number;
-  survival: number;
-  defense: number;
-  spacing: number;
-  winBonus: number;
+  aggression: number; // damage dealt
+  survival: number; // damage taken
+  defense: number; // blocks and dodges
+  spacing: number; // staying close enough to fight
+  winBonus: number; // the result of the round
 }
 
 export const DEFAULT_REWARD_WEIGHTS: RewardWeights = {
-  aggression: 1.5,
-  survival: 1.2,
-  defense: 1.2,
-  spacing: 1.4,
-  winBonus: 1.5,
+  aggression: 1,
+  survival: 1,
+  defense: 1,
+  spacing: 1,
+  winBonus: 1,
 };
 
+const PER_HP = 0.03;
+const WIN = 3;
 const SOLID_SEPARATION = 44;
+const MIN_X = F.ROBOT_WIDTH / 2;
+const MAX_X = F.ARENA_WIDTH - F.ROBOT_WIDTH / 2;
 
-function clampArena(fighter: FighterState) {
-  const minX = ROBOT_WIDTH / 2;
-  const maxX = ARENA_WIDTH - ROBOT_WIDTH / 2;
-  const minZ = -ARENA_DEPTH / 2;
-  const maxZ = ARENA_DEPTH / 2;
-  fighter.x = Math.max(minX, Math.min(maxX, fighter.x));
-  fighter.z = Math.max(minZ, Math.min(maxZ, fighter.z));
-  if (fighter.y < 0) {
-    fighter.y = 0;
-    fighter.vy = 0;
-  }
+function clampArena(f: FighterState) {
+  f.x = Math.max(MIN_X, Math.min(MAX_X, f.x));
+  f.z = Math.max(-F.ARENA_DEPTH / 2, Math.min(F.ARENA_DEPTH / 2, f.z));
 }
 
-function enforceSolidSeparation(red: FighterState, blue: FighterState) {
-  const minX = ROBOT_WIDTH / 2;
-  const maxX = ARENA_WIDTH - ROBOT_WIDTH / 2;
-  const currentGap = Math.abs(blue.x - red.x);
-  if (currentGap >= SOLID_SEPARATION) return;
-
-  if (red.x <= blue.x) {
-    const mid = (red.x + blue.x) / 2;
-    let newRedX = mid - SOLID_SEPARATION / 2;
-    let newBlueX = mid + SOLID_SEPARATION / 2;
-    if (newRedX < minX) {
-      newRedX = minX;
-      newBlueX = minX + SOLID_SEPARATION;
-    } else if (newBlueX > maxX) {
-      newBlueX = maxX;
-      newRedX = maxX - SOLID_SEPARATION;
-    }
-    red.x = newRedX;
-    blue.x = newBlueX;
-  } else {
-    const mid = (red.x + blue.x) / 2;
-    let newBlueX = mid - SOLID_SEPARATION / 2;
-    let newRedX = mid + SOLID_SEPARATION / 2;
-    if (newBlueX < minX) {
-      newBlueX = minX;
-      newRedX = minX + SOLID_SEPARATION;
-    } else if (newRedX > maxX) {
-      newRedX = maxX;
-      newBlueX = maxX - SOLID_SEPARATION;
-    }
-    blue.x = newBlueX;
-    red.x = newRedX;
-  }
+function separate(red: FighterState, blue: FighterState) {
+  const [l, r] = red.x <= blue.x ? [red, blue] : [blue, red];
+  if (r.x - l.x >= SOLID_SEPARATION) return;
+  const mid = Math.max(
+    MIN_X + SOLID_SEPARATION / 2,
+    Math.min(MAX_X - SOLID_SEPARATION / 2, (l.x + r.x) / 2)
+  );
+  l.x = mid - SOLID_SEPARATION / 2;
+  r.x = mid + SOLID_SEPARATION / 2;
 }
 
-// Applies movement, attack lunge, cooldowns, and animations BEFORE hit detection
-function applyStateAndMovement(fighter: FighterState, action: Action, opponent: FighterState): {
-  initiatedAttack: 'punch' | 'kick' | null;
-  initiatedDodge: boolean;
-} {
-  fighter.lastAction = action;
+/** Timers, movement and starting strikes. Returns the strike that reaches its target this tick. */
+function advance(f: FighterState, wanted: Action, opp: FighterState): 'punch' | 'kick' | null {
+  if (f.animTimer > 0) f.animTimer--;
+  if (f.cooldown > 0) f.cooldown--;
+  if (f.dodgeCooldown > 0) f.dodgeCooldown--;
+  if (f.dodgeTimer > 0) f.dodgeTimer--;
+  if (f.hitFlash > 0) f.hitFlash--;
+  for (const d of f.damageNumbers) {
+    d.age++;
+    d.y -= 1.4;
+  }
+  if (f.damageNumbers.length) f.damageNumbers = f.damageNumbers.filter((d) => d.age < 36);
 
-  if (fighter.animTimer > 0) fighter.animTimer--;
-  if (fighter.cooldown > 0) fighter.cooldown--;
-  if ((fighter.dodgeCooldown || 0) > 0) fighter.dodgeCooldown!--;
-  if ((fighter.dodgeTimer || 0) > 0) fighter.dodgeTimer!--;
-  if (fighter.hitFlash > 0) fighter.hitFlash--;
+  if (f.y > 0 || f.vy !== 0) {
+    f.y += f.vy;
+    f.vy -= F.GRAVITY;
+    if (f.y <= 0) f.y = f.vy = 0;
+  }
+  f.z *= 0.88;
+  if (Math.abs(f.z) < 0.5) f.z = 0;
 
-  fighter.damageNumbers = fighter.damageNumbers
-    .map((d) => ({ ...d, age: d.age + 1, y: d.y - 1.4 }))
-    .filter((d) => d.age < 36);
+  f.isBlocking = false;
+  const toOpp = opp.x >= f.x ? 1 : -1;
 
-  if (fighter.y > 0 || fighter.vy !== 0) {
-    fighter.y += fighter.vy;
-    fighter.vy -= GRAVITY;
-    if (fighter.y <= 0) {
-      fighter.y = 0;
-      fighter.vy = 0;
+  if (f.animState === 'stunned') {
+    if (f.animTimer > 0) {
+      f.lastAction = 'idle';
+      return null;
     }
+    f.animState = 'idle';
   }
 
-  // Natural Z-lane return so fighters don't drift out of Z alignment
-  fighter.z *= 0.88;
-  if (Math.abs(fighter.z) < 0.5) fighter.z = 0;
-
-  if (action === 'idle' || action === 'moveLeft' || action === 'moveRight') {
-    fighter.stamina = Math.min(MAX_STAMINA, (fighter.stamina ?? MAX_STAMINA) + 1.6);
-  } else if (action === 'block') {
-    fighter.stamina = Math.min(MAX_STAMINA, (fighter.stamina ?? MAX_STAMINA) + 0.3);
+  // Committed to a strike: lunge in, and land it when the wind-up ends.
+  if (f.attack) {
+    const gap = Math.abs(opp.x - f.x);
+    if (gap > SOLID_SEPARATION) f.x += toOpp * Math.min(f.attack === 'punch' ? 5 : 3, gap - SOLID_SEPARATION);
+    clampArena(f);
+    if (--f.windup > 0) return null;
+    const strike = f.attack;
+    f.attack = null;
+    return strike;
   }
 
-  const dx = opponent.x - fighter.x;
-  const dirToOpp = dx >= 0 ? 1 : -1;
-  const absDx = Math.abs(dx);
+  if (f.animTimer <= 0) f.animState = 'idle';
 
-  if (fighter.animState === 'stunned') {
-    if (fighter.animTimer <= 0) {
-      fighter.animState = 'idle';
-    } else {
-      fighter.consecutiveAttacks = 0;
-      fighter.isBlocking = false;
-      clampArena(fighter);
-      return { initiatedAttack: null, initiatedDodge: false };
-    }
-  }
-
-  if (fighter.animTimer <= 0 && fighter.animState !== 'idle') {
-    fighter.animState = 'idle';
-  }
-
-  fighter.isBlocking = false;
-  let initiatedAttack: 'punch' | 'kick' | null = null;
-  let initiatedDodge = false;
+  const i = F.ACTIONS.indexOf(wanted as F.CombatAction);
+  const action: Action = i >= 0 && !legalActions(f)[i] ? 'idle' : wanted;
+  f.lastAction = action;
 
   switch (action) {
     case 'moveLeft':
-      fighter.consecutiveAttacks = 0;
-      fighter.consecutiveBlocks = 0;
-      if (fighter.x > opponent.x) {
-        fighter.x = Math.max(opponent.x + SOLID_SEPARATION, fighter.x - MOVE_SPEED);
-      } else {
-        fighter.x = fighter.x - MOVE_SPEED;
-      }
-      break;
-
     case 'moveRight':
-      fighter.consecutiveAttacks = 0;
-      fighter.consecutiveBlocks = 0;
-      if (fighter.x < opponent.x) {
-        fighter.x = Math.min(opponent.x - SOLID_SEPARATION, fighter.x + MOVE_SPEED);
-      } else {
-        fighter.x = fighter.x + MOVE_SPEED;
-      }
+      f.x += action === 'moveLeft' ? -F.MOVE_SPEED : F.MOVE_SPEED;
       break;
-
     case 'punch':
-      fighter.consecutiveBlocks = 0;
-      if (fighter.cooldown <= 0) {
-        // Combat step-in lunge so attacks connect crisply
-        if (absDx > SOLID_SEPARATION && absDx <= PUNCH_RANGE + 28) {
-          fighter.x += dirToOpp * Math.min(12, absDx - SOLID_SEPARATION);
-        }
-        fighter.animState = 'punching';
-        fighter.animTimer = 5;
-        fighter.cooldown = PUNCH_COOLDOWN;
-        fighter.consecutiveAttacks = (fighter.consecutiveAttacks || 0) + 1;
-        fighter.strikeHand = ((fighter.strikeHand || 0) === 0 ? 1 : 0) as 0 | 1;
-        fighter.stamina = Math.max(0, (fighter.stamina ?? MAX_STAMINA) - 8);
-        initiatedAttack = 'punch';
-      }
+    case 'kick': {
+      const punch = action === 'punch';
+      f.attack = action;
+      f.windup = punch ? F.PUNCH_WINDUP : F.KICK_WINDUP;
+      f.cooldown = punch ? F.PUNCH_COOLDOWN : F.KICK_COOLDOWN;
+      f.stamina -= punch ? F.PUNCH_STAMINA : F.KICK_STAMINA;
+      f.animState = punch ? 'punching' : 'kicking';
+      f.animTimer = f.windup + 3;
+      if (punch) f.strikeHand = f.strikeHand === 0 ? 1 : 0;
       break;
-
-    case 'kick':
-      fighter.consecutiveBlocks = 0;
-      if (fighter.cooldown <= 0) {
-        if (absDx > SOLID_SEPARATION && absDx <= KICK_RANGE + 32) {
-          fighter.x += dirToOpp * Math.min(15, absDx - SOLID_SEPARATION);
-        }
-        fighter.animState = 'kicking';
-        fighter.animTimer = 7;
-        fighter.cooldown = KICK_COOLDOWN;
-        fighter.consecutiveAttacks = (fighter.consecutiveAttacks || 0) + 1;
-        fighter.stamina = Math.max(0, (fighter.stamina ?? MAX_STAMINA) - 12);
-        if (fighter.y === 0) {
-          fighter.vy = 4.6;
-          fighter.y = 2.0;
-        }
-        initiatedAttack = 'kick';
-      }
-      break;
-
+    }
     case 'block':
-      fighter.consecutiveAttacks = 0;
-      fighter.consecutiveBlocks = (fighter.consecutiveBlocks || 0) + 1;
-      fighter.isBlocking = true;
-      fighter.animState = 'blocking';
-      fighter.animTimer = BLOCK_DURATION;
+      f.isBlocking = true;
+      f.animState = 'blocking';
+      f.animTimer = F.BLOCK_DURATION;
+      f.stamina = Math.max(0, f.stamina - F.BLOCK_STAMINA_PER_TICK);
       break;
-
     case 'dodge':
-      fighter.consecutiveBlocks = 0;
-      if ((fighter.dodgeCooldown || 0) <= 0) {
-        fighter.animState = 'dodging';
-        fighter.animTimer = 9;
-        fighter.dodgeTimer = 9;
-        fighter.dodgeCooldown = 6;
-        fighter.consecutiveAttacks = 0;
-        fighter.stamina = Math.max(0, (fighter.stamina ?? MAX_STAMINA) - 14);
-        const sideDir = (fighter.sidestepDir || 1) as 1 | -1;
-        fighter.sidestepDir = (sideDir === 1 ? -1 : 1) as 1 | -1;
-        fighter.x -= dirToOpp * DODGE_SPEED;
-        fighter.z += sideDir * 28;
-        if (fighter.y === 0) {
-          fighter.vy = 4.8;
-          fighter.y = 2.2;
-        }
-        initiatedDodge = true;
-      }
-      break;
-
-    case 'idle':
-    default:
-      fighter.consecutiveAttacks = 0;
-      fighter.consecutiveBlocks = 0;
+      f.animState = 'dodging';
+      f.animTimer = F.DODGE_TICKS + 1;
+      f.dodgeTimer = F.DODGE_TICKS;
+      f.dodgeCooldown = F.DODGE_COOLDOWN;
+      f.stamina -= F.DODGE_STAMINA;
+      f.sidestepDir = f.sidestepDir === 1 ? -1 : 1;
+      f.x -= toOpp * F.DODGE_SPEED;
+      f.z += f.sidestepDir * 28;
+      f.vy = 4.8;
+      f.y = 2.2;
       break;
   }
+  if (action === 'idle' || action === 'moveLeft' || action === 'moveRight') {
+    f.stamina = Math.min(F.MAX_STAMINA, f.stamina + F.STAMINA_REGEN);
+  }
+  clampArena(f);
+  return null;
+}
 
-  clampArena(fighter);
-  return { initiatedAttack, initiatedDodge };
+interface Strike {
+  damage: number;
+  blocked: boolean;
+  evaded: boolean;
+  broke: boolean;
+}
+
+/** Works out a strike without applying it, so two that land together are both fair. */
+function judge(strike: 'punch' | 'kick' | null, target: FighterState, dist: number): Strike {
+  const miss = { damage: 0, blocked: false, evaded: false, broke: false };
+  if (!strike || dist > (strike === 'punch' ? F.PUNCH_RANGE : F.KICK_RANGE)) return miss;
+  if (target.dodgeTimer > 0) return { ...miss, evaded: true };
+  const full = strike === 'punch' ? F.PUNCH_DAMAGE : F.KICK_DAMAGE;
+  if (!target.isBlocking) return { ...miss, damage: full };
+  if (strike === 'kick' && target.stamina < F.GUARD_BREAK_STAMINA) return { ...miss, damage: full, broke: true };
+  return { ...miss, damage: Math.round(full * (1 - F.BLOCK_REDUCTION)), blocked: true };
+}
+
+function apply(hit: Strike, strike: 'punch' | 'kick' | null, attacker: FighterState, target: FighterState, push: number) {
+  const y = F.FLOOR_Y - F.ROBOT_HEIGHT - 16;
+  if (hit.evaded) {
+    attacker.cooldown += F.EVADED_RECOVERY;
+    target.damageNumbers.push({ value: 0, x: target.x, y, age: 0, isEvade: true, label: 'Dodged' });
+    return;
+  }
+  if (hit.damage <= 0) return;
+  const heavy = strike === 'kick' && !hit.blocked;
+  target.hp = Math.max(0, target.hp - hit.damage);
+  target.hitFlash = 4;
+  target.x += push * F.KNOCKBACK * (hit.blocked ? 0.6 : heavy ? 1.8 : 1);
+  clampArena(target);
+  target.damageNumbers.push({
+    value: hit.damage,
+    x: target.x,
+    y,
+    age: 0,
+    isCrit: heavy,
+    isBlocked: hit.blocked,
+    label: hit.broke ? `Guard broken −${hit.damage}` : hit.blocked ? `Blocked −${hit.damage}` : `−${hit.damage}`,
+  });
+  if (hit.blocked) {
+    target.stamina = Math.max(0, target.stamina - F.BLOCKED_HIT_STAMINA);
+    attacker.cooldown += F.BLOCKED_RECOVERY;
+    return;
+  }
+  // A clean hit interrupts whatever the target was doing.
+  target.attack = null;
+  target.windup = 0;
+  target.isBlocking = false;
+  target.animState = 'stunned';
+  target.animTimer = (hit.broke ? F.GUARD_BREAK_STUN : heavy ? F.KICK_STUN : F.PUNCH_STUN) + 1;
 }
 
 export function stepArena(
@@ -265,246 +210,71 @@ export function stepArena(
   blue: FighterState,
   redAction: Action,
   blueAction: Action,
-  rewardWeights: RewardWeights = DEFAULT_REWARD_WEIGHTS
+  w: RewardWeights = DEFAULT_REWARD_WEIGHTS
 ): StepResult {
-  if (red.x < blue.x) {
-    red.facing = 1;
-    blue.facing = -1;
-  } else if (red.x > blue.x) {
-    red.facing = -1;
-    blue.facing = 1;
-  }
+  const before = fighterDistance(red, blue);
 
-  const prevDist = Math.abs(blue.x - red.x);
+  const redStrike = advance(red, redAction, blue);
+  const blueStrike = advance(blue, blueAction, red);
+  separate(red, blue);
+  red.facing = red.x <= blue.x ? 1 : -1;
+  blue.facing = red.facing === 1 ? -1 : 1;
 
-  // Phase 1: Movement & Attack Initiation (with forward strike lunge)
-  const redMove = applyStateAndMovement(red, redAction, blue);
-  const blueMove = applyStateAndMovement(blue, blueAction, red);
+  const dist = fighterDistance(red, blue);
+  const r = judge(redStrike, blue, dist);
+  const b = judge(blueStrike, red, dist);
+  apply(r, redStrike, red, blue, red.facing);
+  apply(b, blueStrike, blue, red, blue.facing);
+  separate(red, blue);
 
-  enforceSolidSeparation(red, blue);
+  red.clock--;
+  blue.clock = red.clock;
 
-  // Compute effective combat distance (weighted primarily by X separation so minor Z sidesteps don't break punches)
-  const dx = blue.x - red.x;
-  const dz = (blue.z - red.z) * 0.35;
-  const distNow = Math.sqrt(dx * dx + dz * dz);
+  // Closing the gap is paid as a change in distance, so it cannot be farmed by walking to and fro.
+  const far = (d: number) => Math.max(0, d - F.KICK_RANGE) / 300;
+  const shared = (far(before) - far(dist)) * w.spacing - 0.0015 * w.spacing;
+  const pay = (mine: Strike, theirs: Strike) =>
+    shared +
+    mine.damage * PER_HP * w.aggression -
+    theirs.damage * PER_HP * w.survival +
+    (theirs.evaded ? 0.15 : theirs.blocked ? 0.1 : 0) * w.defense;
+  let redReward = pay(r, b);
+  let blueReward = pay(b, r);
 
-  // Continuous shaping reward for closing distance vs stalling far away
-  const potPrevR = -Math.abs(prevDist - 72) / 140;
-  const potNextR = -Math.abs(distNow - 72) / 140;
-  let redReward = (0.95 * potNextR - potPrevR) * 2.4 * rewardWeights.spacing - 0.03;
-  let blueReward = (0.95 * potNextR - potPrevR) * 2.4 * rewardWeights.spacing - 0.03;
-  if (redMove.initiatedAttack && distNow > KICK_RANGE + 5) redReward -= 1.25 * rewardWeights.spacing;
-  if (blueMove.initiatedAttack && distNow > KICK_RANGE + 5) blueReward -= 1.25 * rewardWeights.spacing;
-
-  const newDist = Math.abs(blue.x - red.x);
-  if (prevDist > KICK_RANGE) {
-    // Reward whoever actively closed the gap
-    if (redAction === (red.x < blue.x ? 'moveRight' : 'moveLeft')) {
-      redReward += 0.35 * rewardWeights.spacing;
-    }
-    if (blueAction === (blue.x < red.x ? 'moveRight' : 'moveLeft')) {
-      blueReward += 0.35 * rewardWeights.spacing;
-    }
-  } else if (newDist <= KICK_RANGE) {
-    redReward += 0.12 * rewardWeights.spacing;
-    blueReward += 0.12 * rewardWeights.spacing;
-  }
-
-  // Penalize useless blocking when opponent is not attacking or out of range
-  const redAttacking = redMove.initiatedAttack !== null;
-  const blueAttacking = blueMove.initiatedAttack !== null;
-  if (redAction === 'block' && (!blueAttacking || distNow > KICK_RANGE + 15)) {
-    redReward -= 0.45 * rewardWeights.defense;
-  }
-  if (blueAction === 'block' && (!redAttacking || distNow > KICK_RANGE + 15)) {
-    blueReward -= 0.45 * rewardWeights.defense;
-  }
-
-  // Phase 2: Resolve Strike Hits & Damage
-  let redDamage = 0;
-  let redBlocked = false;
-  let blueEvaded = false;
-  let blueGuardBroken = false;
-
-  if (redMove.initiatedAttack) {
-    const range = redMove.initiatedAttack === 'punch' ? PUNCH_RANGE : KICK_RANGE;
-    if (distNow <= range) {
-      if (blueMove.initiatedDodge || (blue.dodgeTimer || 0) > 0 || blue.animState === 'dodging' || blueAction === 'dodge') {
-        redDamage = 0;
-        blueEvaded = true;
-      } else if (blue.isBlocking) {
-        const raw = redMove.initiatedAttack === 'punch' ? PUNCH_DAMAGE : KICK_DAMAGE;
-        if (redMove.initiatedAttack === 'kick' && (blue.stamina < 25 || (blue.consecutiveBlocks || 0) >= 3)) {
-          // Guard Break! Kick shatters passive block
-          redDamage = raw;
-          blueGuardBroken = true;
-          redBlocked = false;
-        } else {
-          redDamage = Math.max(3, Math.round(raw * (1 - BLOCK_REDUCTION)));
-          redBlocked = true;
-          blue.stamina = Math.max(0, blue.stamina - 16);
-        }
-      } else {
-        redDamage = redMove.initiatedAttack === 'punch' ? PUNCH_DAMAGE : KICK_DAMAGE;
-      }
+  const ko = red.hp <= 0 || blue.hp <= 0;
+  const timeUp = !ko && red.clock <= 0;
+  let winner: StepResult['winner'] = null;
+  if (ko || timeUp) {
+    winner = red.hp === blue.hp ? 'draw' : red.hp > blue.hp ? 'red' : 'blue';
+    if (winner !== 'draw') {
+      const s = winner === 'red' ? 1 : -1;
+      redReward += s * WIN * w.winBonus;
+      blueReward -= s * WIN * w.winBonus;
     }
   }
-
-  let blueDamage = 0;
-  let blueBlocked = false;
-  let redEvaded = false;
-  let redGuardBroken = false;
-
-  if (blueMove.initiatedAttack) {
-    const range = blueMove.initiatedAttack === 'punch' ? PUNCH_RANGE : KICK_RANGE;
-    if (distNow <= range) {
-      if (redMove.initiatedDodge || (red.dodgeTimer || 0) > 0 || red.animState === 'dodging' || redAction === 'dodge') {
-        blueDamage = 0;
-        redEvaded = true;
-      } else if (red.isBlocking) {
-        const raw = blueMove.initiatedAttack === 'punch' ? PUNCH_DAMAGE : KICK_DAMAGE;
-        if (blueMove.initiatedAttack === 'kick' && (red.stamina < 25 || (red.consecutiveBlocks || 0) >= 3)) {
-          blueDamage = raw;
-          redGuardBroken = true;
-          blueBlocked = false;
-        } else {
-          blueDamage = Math.max(3, Math.round(raw * (1 - BLOCK_REDUCTION)));
-          blueBlocked = true;
-          red.stamina = Math.max(0, red.stamina - 16);
-        }
-      } else {
-        blueDamage = blueMove.initiatedAttack === 'punch' ? PUNCH_DAMAGE : KICK_DAMAGE;
-      }
-    }
-  }
-
-  const baseIndicatorY = FLOOR_Y - ROBOT_HEIGHT - 16;
-  const dirX = dx >= 0 ? 1 : -1;
-
-  // Phase 3: Apply HP Reduction, Knockback, Hit Stun & RL Rewards
-  if (redDamage > 0) {
-    blue.hp = Math.max(0, blue.hp - redDamage);
-    blue.hitFlash = 5;
-    const isCrit = redDamage >= KICK_DAMAGE;
-    blue.damageNumbers.push({
-      value: redDamage,
-      x: blue.x,
-      y: baseIndicatorY,
-      age: 0,
-      isCrit,
-      isBlocked: redBlocked,
-      label: blueGuardBroken
-        ? `GUARD BREAK -${redDamage}!`
-        : redBlocked
-        ? `BLOCKED -${redDamage}`
-        : isCrit
-        ? `KICK -${redDamage}!`
-        : `-${redDamage} HP`,
-    });
-
-    const kb = redBlocked ? KNOCKBACK * 0.4 : isCrit ? KNOCKBACK * 1.2 : KNOCKBACK;
-    blue.x += dirX * kb;
-    clampArena(blue);
-
-    if (!blue.isBlocking || blueGuardBroken) {
-      blue.isBlocking = false;
-      blue.animState = 'stunned';
-      blue.animTimer = blueGuardBroken ? STUN_DURATION + 3 : STUN_DURATION;
-    }
-
-    redReward += redDamage * 1.2 * rewardWeights.aggression;
-    blueReward -= redDamage * 1.0 * rewardWeights.survival;
-    if (redBlocked) {
-      blueReward += 4 * rewardWeights.defense;
-    }
-  }
-
-  if (blueDamage > 0) {
-    red.hp = Math.max(0, red.hp - blueDamage);
-    red.hitFlash = 5;
-    const isCrit = blueDamage >= KICK_DAMAGE;
-    red.damageNumbers.push({
-      value: blueDamage,
-      x: red.x,
-      y: baseIndicatorY,
-      age: 0,
-      isCrit,
-      isBlocked: blueBlocked,
-      label: redGuardBroken
-        ? `GUARD BREAK -${blueDamage}!`
-        : blueBlocked
-        ? `BLOCKED -${blueDamage}`
-        : isCrit
-        ? `KICK -${blueDamage}!`
-        : `-${blueDamage} HP`,
-    });
-
-    const kb = blueBlocked ? KNOCKBACK * 0.4 : isCrit ? KNOCKBACK * 1.2 : KNOCKBACK;
-    red.x -= dirX * kb;
-    clampArena(red);
-
-    if (!red.isBlocking || redGuardBroken) {
-      red.isBlocking = false;
-      red.animState = 'stunned';
-      red.animTimer = redGuardBroken ? STUN_DURATION + 3 : STUN_DURATION;
-    }
-
-    blueReward += blueDamage * 1.2 * rewardWeights.aggression;
-    redReward -= blueDamage * 1.0 * rewardWeights.survival;
-    if (blueBlocked) {
-      redReward += 4 * rewardWeights.defense;
-    }
-  }
-
-  enforceSolidSeparation(red, blue);
-
-  if (redEvaded) {
-    redReward += 8 * rewardWeights.defense;
-    red.damageNumbers.push({ value: 0, x: red.x, y: baseIndicatorY, age: 0, isEvade: true, label: 'EVADED' });
-  }
-  if (blueEvaded) {
-    blueReward += 8 * rewardWeights.defense;
-    blue.damageNumbers.push({ value: 0, x: blue.x, y: baseIndicatorY, age: 0, isEvade: true, label: 'EVADED' });
-  }
-
-  let roundOver = false;
-  let winner: 'red' | 'blue' | 'draw' | null = null;
-
-  if (red.hp <= 0 || blue.hp <= 0) {
-    roundOver = true;
-    if (red.hp <= 0 && blue.hp <= 0) {
-      winner = 'draw';
-    } else if (red.hp <= 0) {
-      winner = 'blue';
-      blueReward += 80 * rewardWeights.winBonus;
-      redReward -= 60 * rewardWeights.survival;
-    } else {
-      winner = 'red';
-      redReward += 80 * rewardWeights.winBonus;
-      blueReward -= 60 * rewardWeights.survival;
-    }
-  }
-
   red.roundReward += redReward;
   blue.roundReward += blueReward;
 
   return {
     redReward,
     blueReward,
-    roundOver,
+    roundOver: ko || timeUp,
     winner,
-    redLanded: redDamage > 0,
-    blueLanded: blueDamage > 0,
-    redDamage,
-    blueDamage,
-    redBlocked,
-    blueBlocked,
-    redEvaded,
-    blueEvaded,
+    timeUp,
+    redLanded: r.damage > 0,
+    blueLanded: b.damage > 0,
+    redDamage: r.damage,
+    blueDamage: b.damage,
+    redBlocked: r.blocked,
+    blueBlocked: b.blocked,
+    redEvaded: b.evaded,
+    blueEvaded: r.evaded,
+    redStrike,
+    blueStrike,
   };
 }
 
 export function resetRound(red: FighterState, blue: FighterState) {
-  Object.assign(red, createFighter(200, 1, 0));
-  Object.assign(blue, createFighter(ARENA_WIDTH - 200, -1, 0));
+  Object.assign(red, createFighter(250, 1));
+  Object.assign(blue, createFighter(F.ARENA_WIDTH - 250, -1));
 }

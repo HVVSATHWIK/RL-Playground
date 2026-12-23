@@ -1,137 +1,60 @@
 import {
-  type FighterState,
-  type Action,
-  createFighter,
-  discretizeState,
-  ARENA_WIDTH,
-  PUNCH_RANGE,
-  KICK_RANGE,
-  ACTIONS,
+  type FighterState, type Action, ACTIONS, PUNCH_RANGE, KICK_RANGE, GUARD_BREAK_STAMINA,
+  canAct, fighterDistance, legalActions, visibleAttack,
 } from './fighter';
-import { stepArena, resetRound } from './arena';
-import { FightAgent } from './fightAgent';
-import { extractObservation } from './dqnAgent';
 
-export function expertAction(self: FighterState, opponent: FighterState): Action {
-  const dx = opponent.x - self.x;
-  const dz = (opponent.z - self.z) * 0.35;
-  const dist = Math.sqrt(dx * dx + dz * dz);
+const toward = (self: FighterState, opp: FighterState): Action => (opp.x > self.x ? 'moveRight' : 'moveLeft');
+const away = (self: FighterState, opp: FighterState): Action => (opp.x > self.x ? 'moveLeft' : 'moveRight');
 
-  const oppAttacking = opponent.animState === 'punching' || opponent.animState === 'kicking';
-  const oppStunned = opponent.animState === 'stunned';
-  const canAct = self.cooldown <= 0 && self.animState !== 'stunned';
+/** A hand-written fighter: closes in, defends what it sees, and punishes openings. */
+export function expertAction(self: FighterState, opp: FighterState): Action {
+  if (!canAct(self)) return 'idle';
+  const dist = fighterDistance(self, opp);
+  const [, , punch, kick, , dodge] = legalActions(self);
+  const threat = visibleAttack(opp);
 
-  const approachAction: Action = dx > 0 ? 'moveRight' : 'moveLeft';
-  const retreatAction: Action = dx > 0 ? 'moveLeft' : 'moveRight';
-
-  // 1. Out of strike range: always close the gap aggressively
-  if (dist > KICK_RANGE + 5) {
-    return approachAction;
+  if (threat && dist <= KICK_RANGE + 12) {
+    if (dodge && Math.random() < 0.4) return 'dodge';
+    return self.stamina > GUARD_BREAK_STAMINA ? 'block' : away(self, opp);
   }
+  if (dist > KICK_RANGE) return self.stamina < 25 && dist < 170 ? away(self, opp) : toward(self, opp);
 
-  // 2. Combo reset after 3 strikes
-  if ((self.consecutiveAttacks || 0) >= 3 && canAct) {
-    return dist <= PUNCH_RANGE ? 'dodge' : retreatAction;
+  if (opp.animState === 'stunned' || opp.cooldown > 5) {
+    if (kick && (dist > PUNCH_RANGE || opp.cooldown > 7)) return 'kick';
+    if (punch && dist <= PUNCH_RANGE) return 'punch';
+    return toward(self, opp);
   }
+  if (opp.isBlocking && opp.stamina < GUARD_BREAK_STAMINA + 6 && kick) return 'kick';
 
-  // 3. React to incoming attack when in threat range
-  if (oppAttacking && dist <= KICK_RANGE + 10 && canAct) {
-    return Math.random() < 0.45 ? 'dodge' : 'block';
+  const roll = Math.random();
+  if (dist <= PUNCH_RANGE) {
+    if (punch && roll < 0.7) return 'punch';
+    if (kick && roll < 0.8) return 'kick';
+    if (self.cooldown > 0) return roll < 0.45 ? 'block' : away(self, opp);
+    return roll < 0.9 ? 'block' : away(self, opp);
   }
-
-  // 4. Punish stunned or blocking opponent
-  if (oppStunned && canAct) {
-    return dist <= PUNCH_RANGE ? 'punch' : 'kick';
-  }
-  if (opponent.isBlocking && canAct) {
-    return dist <= KICK_RANGE ? 'kick' : approachAction;
-  }
-
-  // 5. In Punch range: execute rapid jab/cross/kick combinations
-  if (dist <= PUNCH_RANGE && canAct) {
-    return Math.random() < 0.65 ? 'punch' : 'kick';
-  }
-
-  // 6. In Kick range: heavy kick or step into punch range
-  if (dist <= KICK_RANGE && canAct) {
-    return Math.random() < 0.65 ? 'kick' : approachAction;
-  }
-
-  // 7. On cooldown at close range: footwork or brief guard if opponent swings
-  if (oppAttacking) return 'block';
-  return dist > PUNCH_RANGE ? approachAction : 'idle';
+  if (kick && roll < 0.3) return 'kick';
+  return roll < 0.8 ? toward(self, opp) : 'block';
 }
 
-export function warmStartAgent(agent: FightAgent, episodes = 120) {
-  const red = createFighter(200, 1, 0);
-  const blue = createFighter(ARENA_WIDTH - 200, -1, 0);
-
-  for (let ep = 0; ep < episodes; ep++) {
-    resetRound(red, blue);
-    let steps = 0;
-    while (steps < 300) {
-      const redDisc = discretizeState(red, blue);
-      const redAct = expertAction(red, blue);
-      const redActIdx = ACTIONS.indexOf(redAct as any);
-
-      const blueDisc = discretizeState(blue, red);
-      const blueAct = expertAction(blue, red);
-      const blueActIdx = ACTIONS.indexOf(blueAct as any);
-
-      const result = stepArena(red, blue, redAct, blueAct);
-
-      const nextRedDisc = discretizeState(red, blue);
-      const nextBlueDisc = discretizeState(blue, red);
-
-      if (redActIdx >= 0) {
-        agent.update(redDisc, redActIdx, result.redReward, nextRedDisc, result.roundOver, red, blue);
-      }
-      if (blueActIdx >= 0) {
-        agent.update(blueDisc, blueActIdx, result.blueReward, nextBlueDisc, result.roundOver, blue, red);
-      }
-
-      steps++;
-      if (result.roundOver) break;
-    }
-  }
+export function randomAction(self: FighterState): Action {
+  const legal = legalActions(self);
+  const pool = ACTIONS.filter((_, i) => legal[i]);
+  return pool[Math.floor(Math.random() * pool.length)];
 }
 
-export function warmStartDQNAgent(dqnAgent: any, episodes = 35) {
-  const red = createFighter(200, 1, 0);
-  const blue = createFighter(ARENA_WIDTH - 200, -1, 0);
-
-  for (let ep = 0; ep < episodes; ep++) {
-    resetRound(red, blue);
-    let steps = 0;
-    while (steps < 280) {
-      const stateRed = extractObservation(red, blue);
-      const stateBlue = extractObservation(blue, red);
-
-      const redAct = expertAction(red, blue);
-      const redActIdx = ACTIONS.indexOf(redAct as any);
-
-      const blueAct = expertAction(blue, red);
-      const blueActIdx = ACTIONS.indexOf(blueAct as any);
-
-      const result = stepArena(red, blue, redAct, blueAct);
-
-      const nextStateRed = extractObservation(red, blue);
-      const nextStateBlue = extractObservation(blue, red);
-
-      if (redActIdx >= 0) {
-        dqnAgent.storeTransition(stateRed, redActIdx, result.redReward, nextStateRed, result.roundOver, red, blue);
-      }
-      if (blueActIdx >= 0) {
-        dqnAgent.storeTransition(stateBlue, blueActIdx, result.blueReward, nextStateBlue, result.roundOver, blue, red);
-      }
-
-      if (steps % 3 === 0) {
-        dqnAgent.trainStep();
-      }
-
-      steps++;
-      if (result.roundOver) break;
-    }
-    dqnAgent.decayEpsilon();
-  }
-}
+/** Simple one-trick fighters. The network has to learn an answer to each of them. */
+export const DRILLS: Record<'puncher' | 'kicker' | 'turtle' | 'runner', (s: FighterState, o: FighterState) => Action> = {
+  puncher: (s, o) => (fighterDistance(s, o) > PUNCH_RANGE ? toward(s, o) : legalActions(s)[2] ? 'punch' : 'idle'),
+  kicker: (s, o) => (fighterDistance(s, o) > KICK_RANGE ? toward(s, o) : legalActions(s)[3] ? 'kick' : away(s, o)),
+  turtle: (s, o) => {
+    if (fighterDistance(s, o) > KICK_RANGE) return s.stamina < 60 ? 'idle' : toward(s, o);
+    if (o.cooldown > 4 && legalActions(s)[2]) return 'punch';
+    return s.stamina > 12 ? 'block' : away(s, o);
+  },
+  runner: (s, o) => {
+    const d = fighterDistance(s, o);
+    if (d < 130) return legalActions(s)[3] && Math.random() < 0.25 ? 'kick' : away(s, o);
+    return Math.random() < 0.4 ? toward(s, o) : 'idle';
+  },
+};
