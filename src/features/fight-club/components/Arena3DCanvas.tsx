@@ -197,6 +197,8 @@ export function Arena3DCanvas() {
       const state = useFightStore.getState();
       const { red: currentRed, blue: currentBlue } = state;
 
+      redRobot.setAccent(state.redWho === 'mine' ? state.me.color : state.redWho === 'guest' ? state.guest?.color ?? '#ef4444' : '#ef4444');
+      blueRobot.setAccent(state.blueWho === 'mine' ? state.me.color : state.blueWho === 'guest' ? state.guest?.color ?? '#2563eb' : '#2563eb');
       redRobot.updatePose(currentRed, currentBlue, delta);
       blueRobot.updatePose(currentBlue, currentRed, delta);
 

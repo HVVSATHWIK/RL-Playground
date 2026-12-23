@@ -1,5 +1,6 @@
 import { useFightStore } from '../stores/fightStore';
 import { ModelVault } from './ModelVault';
+import { RobotCard } from './RobotCard';
 import type { RewardWeights } from '../lib/arena';
 
 const REWARDS: { key: keyof RewardWeights; label: string; low: string; high: string }[] = [
@@ -10,15 +11,15 @@ const REWARDS: { key: keyof RewardWeights; label: string; low: string; high: str
 ];
 
 export function TrainingStudio() {
-  const { training: t, startTraining, pauseTraining, forgetTraining, weights, setWeights, learningRate, setLearningRate } = useFightStore();
+  const { training: t, startTraining, pauseTraining, me, weights, setWeights, learningRate, setLearningRate } = useFightStore();
   const best = t.tests.length ? Math.max(...t.tests.map((x) => x.wins)) : null;
   const last = t.tests[t.tests.length - 1];
   return (
     <div className="space-y-6">
+      <RobotCard />
       <section>
-        <h2 className="mb-1 text-lg font-extrabold">Teach a robot to fight</h2>
         <p className="mb-3 text-sm leading-relaxed text-soft">
-          It starts knowing nothing and learns by fighting. The match on screen shows your robot as it is right now.
+          {t.rounds ? `${me.name} remembers everything it has learned, so you can stop and come back.` : `${me.name} knows nothing yet. It learns by fighting, and you watch it get better.`}
         </p>
         {t.running ? (
           <button className="go w-full" onClick={pauseTraining}>Pause training</button>
@@ -63,12 +64,6 @@ export function TrainingStudio() {
       </section>
 
       <ModelVault />
-      <button
-        className="quiet w-full" disabled={!t.rounds}
-        onClick={() => { if (window.confirm(`Forget everything your robot learned in ${t.rounds} rounds?`)) forgetTraining(); }}
-      >
-        Start over with a new robot
-      </button>
     </div>
   );
 }

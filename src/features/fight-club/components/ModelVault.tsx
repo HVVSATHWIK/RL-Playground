@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { useFightStore } from '../stores/fightStore';
+import { ShareRobot } from './RobotCard';
 
 export function ModelVault() {
   const { exportRobot, importRobot, training } = useFightStore();
@@ -18,13 +19,15 @@ export function ModelVault() {
   const load = async (file: File | undefined) => {
     if (!file) return;
     const r = importRobot(await file.text());
-    setNote(r.success ? { text: `Loaded ${file.name}. It is your robot now.`, bad: false } : { text: r.error ?? 'That file could not be loaded.', bad: true });
+    setNote(r.success ? { text: `Loaded ${file.name}. It joins your robots.`, bad: false } : { text: r.error ?? 'That file could not be loaded.', bad: true });
   };
 
   return (
+    <>
+    <ShareRobot />
     <section>
-      <h3 className="font-bold">Your robot</h3>
-      <p className="mb-2 text-sm text-soft">It is kept in this browser. Save a file to move it or share it.</p>
+      <h3 className="font-bold">Keep it safe</h3>
+      <p className="mb-2 text-sm text-soft">Your robots are saved in this browser only. Save a file if you want a backup.</p>
       <div className="flex gap-2">
         <button className="quiet flex-1" disabled={!training.rounds} onClick={save}>Save file</button>
         <button className="quiet flex-1" onClick={() => picker.current?.click()}>Load file</button>
@@ -32,5 +35,6 @@ export function ModelVault() {
       </div>
       {note && <p role="status" className={`mt-2 text-sm font-semibold ${note.bad ? 'text-akane' : 'text-gold'}`}>{note.text}</p>}
     </section>
+    </>
   );
 }

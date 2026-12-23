@@ -27,7 +27,7 @@ function Side({ f, name, wins, color, right }: { f: FighterState; name: string; 
 }
 
 export function Hud() {
-  const { red, blue, redWho, blueWho, redWins, blueWins, lastWinner, byTime, announceTimer, matchOver, mode, runState, play } = useFightStore();
+  const { red, blue, redWho, blueWho, redWins, blueWins, lastWinner, byTime, announceTimer, matchOver, mode, runState, play, training, startTraining, newBelt } = useFightStore();
   const shown = lastWinner && (announceTimer > 0 || matchOver);
   const winner = lastWinner === 'red' ? nameOf(redWho) : nameOf(blueWho);
   const verb = winner === 'You' ? 'win' : 'wins';
@@ -41,7 +41,16 @@ export function Hud() {
         <Side f={blue} name={nameOf(blueWho)} wins={blueWins} color="#4f8dff" right />
       </div>
       <div className="flex flex-1 flex-col items-center justify-center text-center">
-        {shown ? (
+        {newBelt ? (
+          <div className="pop rounded-2xl bg-[#1b1430]/90 px-8 py-5">
+            <p className="text-3xl font-black text-gold sm:text-5xl">{newBelt}!</p>
+            <p className="mt-1 font-semibold">{nameOf(redWho)} earned it.</p>
+          </div>
+        ) : mode === 'train' && !training.running ? (
+          <button className="go pointer-events-auto px-8 py-4 text-xl" onClick={startTraining}>
+            {training.rounds ? `Keep training ${nameOf(redWho)}` : 'Start training'}
+          </button>
+        ) : shown ? (
           <div className="pop rounded-2xl bg-[#1b1430]/85 px-6 py-4">
             <p className="text-3xl font-black sm:text-5xl" style={{ color: lastWinner === 'draw' ? '#fff' : lastWinner === 'red' ? '#ff8a80' : '#8fb7ff' }}>
               {lastWinner === 'draw' ? 'Draw' : matchOver ? `${winner} ${verb} the match` : `${winner} ${verb}`}

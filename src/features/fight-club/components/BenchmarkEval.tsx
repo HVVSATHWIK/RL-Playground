@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { useFightStore } from '../stores/fightStore';
-import { ROBOTS, type RobotId, robotName, think } from '../lib/robots';
+import { nameOf, useFightStore } from '../stores/fightStore';
+import { ROBOTS, type RobotId, think } from '../lib/robots';
 import { type DuelResult, duel } from '../lib/trainer';
 
 const ROUNDS = 100;
@@ -9,12 +9,13 @@ type Row = { id: RobotId; done: number; r: DuelResult };
 /** Every robot at its best: no slips, no pauses, sides swapped each round. */
 export function BenchmarkEval() {
   const trained = useFightStore((s) => s.training.rounds > 0);
+  const guest = useFightStore((s) => !!s.guest);
   const [who, setWho] = useState<RobotId>('champion');
   const [rows, setRows] = useState<Row[]>([]);
   const [busy, setBusy] = useState(false);
   const run = useRef(0);
   useEffect(() => () => { run.current++; }, []);
-  const field = ROBOTS.filter((r) => r.id !== 'mine' || trained);
+  const field = ROBOTS.filter((r) => (r.id !== 'mine' || trained) && (r.id !== 'guest' || guest));
 
   const start = async () => {
     const mine = ++run.current;
@@ -50,7 +51,7 @@ export function BenchmarkEval() {
         <label className="min-w-52 flex-1 text-sm font-semibold">
           Robot to test
           <select className="mt-1" value={who} disabled={busy} onChange={(e) => { setWho(e.target.value as RobotId); setRows([]); }}>
-            {field.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+            {field.map((r) => <option key={r.id} value={r.id}>{nameOf(r.id)}</option>)}
           </select>
         </label>
         <button className="go" disabled={busy} onClick={start}>{busy ? 'Fighting…' : 'Run the test'}</button>
@@ -59,7 +60,7 @@ export function BenchmarkEval() {
         {rows.map(({ id, done, r }) => (
           <li key={id}>
             <div className="mb-1 flex justify-between gap-3">
-              <span className="font-bold">against {robotName(id)}</span>
+              <span className="font-bold">against {nameOf(id)}</span>
               <span className="tabular-nums">{r.wins} won, {r.losses} lost{r.draws ? `, ${r.draws} drawn` : ''}</span>
             </div>
             <div className="flex h-5 overflow-hidden rounded bg-panel">
@@ -69,7 +70,7 @@ export function BenchmarkEval() {
             </div>
             {done === ROUNDS && (
               <p className="mt-1 text-sm text-soft">
-                About {r.seconds.toFixed(0)} seconds a round. {robotName(who)} finished with {Math.round(r.health)} health on average, {robotName(id)} with {Math.round(r.foeHealth)}.
+                About {r.seconds.toFixed(0)} seconds a round. {nameOf(who)} finished with {Math.round(r.health)} health on average, {nameOf(id)} with {Math.round(r.foeHealth)}.
               </p>
             )}
           </li>

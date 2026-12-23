@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useFightStore } from '../stores/fightStore';
 import { ROBOTS } from '../lib/robots';
+import { Belt } from './RobotCard';
 import { globalKeyboardController, type KeyState } from '../lib/keyboardController';
 import type { CombatAction } from '../lib/fighter';
 
@@ -12,17 +13,28 @@ const MOVES: { action: CombatAction; label: string; keys: string; tip: string }[
 ];
 
 export function HumanFightPanel() {
-  const { blueWho, setBlue, runState, pause, newMatch, training } = useFightStore();
+  const { blueWho, setBlue, runState, pause, newMatch, training, me, guest, keepGuest, dismissGuest } = useFightStore();
   return (
     <div className="space-y-6">
+      {guest && (
+        <section className="rounded-xl border-2 p-4" style={{ borderColor: guest.color }}>
+          <h2 className="text-xl font-black">{guest.name} wants a fight</h2>
+          <p className="mb-3 mt-1 text-sm text-soft">Someone trained it for {guest.rounds.toLocaleString('en')} rounds and sent it to you.</p>
+          <Belt level={guest.belt} />
+          <div className="mt-3 flex gap-2">
+            <button className="quiet flex-1" onClick={keepGuest}>Train it further</button>
+            <button className="quiet flex-1" onClick={dismissGuest}>Send it away</button>
+          </div>
+        </section>
+      )}
       <section>
         <h2 className="mb-3 text-lg font-extrabold">Choose who to fight</h2>
         <div className="space-y-2">
-          {ROBOTS.map((r) => {
+          {ROBOTS.filter((r) => r.id !== 'guest' || guest).map((r) => {
             const untrained = r.id === 'mine' && !training.rounds;
             return (
               <button key={r.id} className="pick" aria-pressed={blueWho === r.id} disabled={untrained} onClick={() => setBlue(r.id)}>
-                <span className="block font-bold">{r.name}</span>
+                <span className="block font-bold">{r.id === 'mine' && !untrained ? me.name : r.id === 'guest' ? guest!.name : r.name}</span>
                 <span className="block text-sm text-soft">
                   {untrained ? 'Train it first, on the Train tab' : r.id === 'mine' ? `Trained for ${training.rounds.toLocaleString('en')} rounds` : r.about}
                 </span>

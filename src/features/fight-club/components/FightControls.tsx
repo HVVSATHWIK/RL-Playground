@@ -1,9 +1,9 @@
-import { useFightStore, type Who } from '../stores/fightStore';
+import { nameOf, useFightStore, type Who } from '../stores/fightStore';
 import { ROBOTS, type RobotId } from '../lib/robots';
 
 export function FightControls() {
-  const { redWho, blueWho, setRed, setBlue, runState, play, pause, speed, setSpeed, newMatch, training } = useFightStore();
-  const options = ROBOTS.filter((r) => r.id !== 'mine' || training.rounds).map((r) => <option key={r.id} value={r.id}>{r.name}</option>);
+  const { redWho, blueWho, setRed, setBlue, runState, play, pause, speed, setSpeed, newMatch, training, guest } = useFightStore();
+  const options = ROBOTS.filter((r) => (r.id !== 'mine' || training.rounds) && (r.id !== 'guest' || guest)).map((r) => <option key={r.id} value={r.id}>{nameOf(r.id)}</option>);
   return (
     <div className="space-y-5">
       <h2 className="text-lg font-extrabold">Watch two robots fight</h2>
