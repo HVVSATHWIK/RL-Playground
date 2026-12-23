@@ -1,71 +1,68 @@
-# RL Playground
+# Robo-Dojo
 
-> **A browser-based TypeScript lab for reinforcement learning combat simulation** — train, evaluate, and challenge agents in a fast mecha arena.
+**Fight a robot that taught itself to fight, or train your own in the browser.**
 
-<p align="center">
-  <a href="https://rl-playground-gamma.vercel.app/"><img src="assets/readme/live-cta.svg" alt="Launch RL Playground Live Demo" width="100%" /></a>
-</p>
+[![Two robots fighting in a wooden dojo](assets/readme/fight.jpg)](https://rl-playground-gamma.vercel.app/)
 
-<p align="center">
-  <a href="https://rl-playground-gamma.vercel.app/"><strong>🚀 Open the Live Application</strong></a>
-</p>
+### [Play it now](https://rl-playground-gamma.vercel.app/)
 
-## Overview
+## What you can do
 
-RL Playground is a React + TypeScript application focused on interactive reinforcement learning experiences. The current app centers on **Robo-Dojo**, where you can switch between human play, accelerated training, and evaluation workflows while observing agent behavior in real time.
+- **Fight** a Rookie, a Contender, or the Champion, with a keyboard or on a phone.
+- **Train** your own robot from nothing. It fights in the background while you watch it improve, and in about 500 rounds (a few minutes) it usually beats the Contender.
+- **Test** robots against each other over 100 rounds, with sides swapped to keep it fair.
+- **Watch** two robots fight in slow motion and see the score they give each move.
 
-## Key Capabilities
+## How it learns
 
-- **Human vs AI Dojo** with keyboard-driven controls.
-- **DQN Training Studio** for rapid episode-based training.
-- **Policy Evaluation Benchmarks** to compare agents over multiple rounds.
-- **2D and 3D Arena Views** with real-time combat visualization.
-- **Model Vault + Persistence** for saving/loading learned models.
-- **Algorithm Insight Panels** for inspecting RL behavior and metrics.
+A small neural network looks at 24 numbers, such as distance, health, stamina, and whether a kick is coming. It gives each of the six moves a score, and the robot picks the highest.
 
-## Tech Stack
+- **Double DQN** with a dueling network, a replay memory, and the Adam optimizer, all written from scratch in TypeScript. There is no machine learning library.
+- **It learns from both fighters.** Q-learning can use anyone's experience, so the opponent's moves are lessons too.
+- **It fights a mix of opponents:** older copies of itself, a hand-written robot, and simple one-trick fighters.
+- **It plays fair.** Robots cannot see an attack until 104 ms after it starts, so they have to guess sometimes, like people do.
+- Training runs in a Web Worker, so the page never freezes.
 
-- **Frontend:** React 19, TypeScript, Vite
-- **State Management:** Zustand
-- **Rendering:** Canvas + Three.js (3D mode)
-- **Styling/UI:** Tailwind CSS, Lucide React
-- **Testing:** `tsx --test` (unit tests in `src/tests`)
+## Results
 
-## Getting Started
+100 rounds each, everyone at full strength.
 
-### 1) Install dependencies
+| Champion against | Won |
+| --- | --- |
+| Rookie | 100% |
+| Contender | 99% |
+| Table robot | 100% |
+| Rule robot | 100% |
+
+The Champion trained for 4,000 rounds. The Table robot uses classic Q-learning with 432 situations and no network, which makes it a good yardstick for what the network adds.
+
+## Run it
 
 ```bash
 npm install
-```
-
-### 2) Run locally
-
-```bash
-npm run dev
-```
-
-The Vite dev server is configured for port **3000**.
-
-### 3) Quality checks
-
-```bash
-npm run test
-npm run lint
+npm run dev     # http://localhost:3000
+npm test
 npm run build
 ```
 
-## Usage
+To retrain the robots that ship with the game:
 
-1. Open the app and start in **Dojo** mode to play against the AI.
-2. Switch to **DQN Studio** to train agents at higher simulation speed.
-3. Use benchmark/evaluation flows to compare policy performance.
-4. Toggle **2D / 3D view** depending on your preferred visualization.
+```bash
+npx tsx scripts/train.ts 4000 brains
+```
 
-## Live Demo
+## Where things are
 
-- **Production URL:** https://rl-playground-gamma.vercel.app/
+| | |
+| --- | --- |
+| `lib/qnet.ts` | The network, its gradients, and Adam |
+| `lib/dqnAgent.ts` | What a robot sees, its memory, and the learning step |
+| `lib/trainer.ts` | Training rounds and fair tests |
+| `lib/arena.ts` | The rules of the fight |
+| `components/Arena3DCanvas.tsx` | The dojo, in Three.js |
+
+All of these are in `src/features/fight-club`.
 
 ## License
 
-This project is licensed under the **MIT License**. See [`LICENSE`](./LICENSE).
+[MIT](LICENSE)

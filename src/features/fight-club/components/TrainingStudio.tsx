@@ -1,230 +1,109 @@
-import { Play, Pause, RotateCcw, Flame, Shield, Compass, PenTool, Sliders, Activity } from 'lucide-react';
 import { useFightStore } from '../stores/fightStore';
+import { ModelVault } from './ModelVault';
+import type { RewardWeights } from '../lib/arena';
+
+const REWARDS: { key: keyof RewardWeights; label: string; low: string; high: string }[] = [
+  { key: 'aggression', label: 'Landing hits', low: 'Cautious', high: 'Reckless' },
+  { key: 'survival', label: 'Avoiding damage', low: 'Fearless', high: 'Careful' },
+  { key: 'defense', label: 'Blocking and dodging', low: 'Ignore', high: 'Love it' },
+  { key: 'winBonus', label: 'Winning the round', low: 'Whatever', high: 'Everything' },
+];
 
 export function TrainingStudio() {
-  const {
-    runState,
-    play,
-    pause,
-    reset,
-    speed,
-    setSpeed,
-    rewardWeights,
-    setRewardWeights,
-    dqnConfig,
-    setDQNConfig,
-    dqnAgent,
-    dqnRecentWins,
-    warmStartDQN,
-    setEpsilon,
-  } = useFightStore();
-
-  const isRunning = runState === 'running';
-
-  const avgRewardLast20 =
-    dqnAgent.recentRewards.length > 0
-      ? (dqnAgent.recentRewards.reduce((a, b) => a + b, 0) / dqnAgent.recentRewards.length).toFixed(1)
-      : '0.0';
-
-  const winRate =
-    dqnRecentWins.length > 0
-      ? Math.round((dqnRecentWins.filter(Boolean).length / dqnRecentWins.length) * 100)
-      : 0;
-
+  const { training: t, startTraining, pauseTraining, forgetTraining, weights, setWeights, learningRate, setLearningRate } = useFightStore();
+  const best = t.tests.length ? Math.max(...t.tests.map((x) => x.wins)) : null;
+  const last = t.tests[t.tests.length - 1];
   return (
-    <div className="flex flex-col gap-3.5 text-slate-800">
-      {/* Studio Header */}
-      <div className="flex items-center justify-between border-b border-blue-100 pb-2.5">
-        <div>
-          <h2 className="text-sm font-bold text-blue-950 tracking-wide uppercase flex items-center gap-2">
-            <Activity className="text-blue-600" size={17} />
-            DQN Training Studio
-          </h2>
-          <p className="text-[11px] text-slate-500">Deep Q-Network with Replay Buffer & Target Network</p>
-        </div>
-        <div className="text-right">
-          <span className="text-[11px] font-bold font-mono px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
-            Ep: {dqnAgent.episodesTrained}
-          </span>
-        </div>
-      </div>
-
-      {/* Main Execution Controls */}
-      <div className="flex gap-2">
-        {isRunning ? (
-          <button
-            onClick={pause}
-            className="flex-1 flex items-center justify-center gap-2 py-2.5 px-3 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold shadow-sm shadow-amber-500/20 transition-all"
-          >
-            <Pause size={14} /> Pause Training
-          </button>
+    <div className="space-y-6">
+      <section>
+        <h2 className="mb-1 text-lg font-extrabold">Teach a robot to fight</h2>
+        <p className="mb-3 text-sm leading-relaxed text-soft">
+          It starts knowing nothing and learns by fighting. The match on screen shows your robot as it is right now.
+        </p>
+        {t.running ? (
+          <button className="go w-full" onClick={pauseTraining}>Pause training</button>
         ) : (
-          <button
-            onClick={play}
-            className="flex-1 flex items-center justify-center gap-2 py-2.5 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-sm shadow-blue-500/25 transition-all"
-          >
-            <Play size={14} /> Train DQN
-          </button>
+          <button className="go w-full" onClick={startTraining}>{t.rounds ? 'Keep training' : 'Start training'}</button>
         )}
-        <button
-          onClick={warmStartDQN}
-          className="px-3 py-2.5 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-xl text-xs font-bold border border-blue-200 transition-colors flex items-center gap-1.5"
-          title="Warm-start replay buffer with balanced expert sparring"
-        >
-          <PenTool size={14} />
-          Pre-Train
-        </button>
-        <button
-          onClick={reset}
-          className="px-3 py-2.5 bg-white hover:bg-slate-50 text-slate-600 rounded-xl text-xs border border-blue-200 shadow-2xs transition-colors flex items-center justify-center"
-          title="Reset training environment"
-        >
-          <RotateCcw size={14} />
-        </button>
-      </div>
+      </section>
 
-      {/* Performance Quick Gauges */}
-      <div className="grid grid-cols-3 gap-2 text-center">
-        <div className="bg-white border border-blue-100 rounded-xl p-2.5 shadow-2xs">
-          <div className="text-[10px] text-slate-500 uppercase font-semibold">Win Rate</div>
-          <div className="text-lg font-black font-mono text-emerald-600 mt-0.5">{winRate}%</div>
+      <section aria-label="Progress">
+        <div className="mb-2 flex items-end justify-between">
+          <h3 className="font-bold">Wins against the Contender</h3>
+          <span className="text-2xl font-black text-gold">{last ? `${Math.round(last.wins * 100)}%` : '–'}</span>
         </div>
-        <div className="bg-white border border-blue-100 rounded-xl p-2.5 shadow-2xs">
-          <div className="text-[10px] text-slate-500 uppercase font-semibold">Avg Reward</div>
-          <div className="text-lg font-black font-mono text-blue-600 mt-0.5">{avgRewardLast20}</div>
-        </div>
-        <div className="bg-white border border-blue-100 rounded-xl p-2.5 shadow-2xs">
-          <div className="text-[10px] text-slate-500 uppercase font-semibold">Replay Buffer</div>
-          <div className="text-lg font-black font-mono text-slate-700 mt-0.5">
-            {dqnAgent.replayBuffer.size()}
-          </div>
-        </div>
-      </div>
+        <Curve />
+        <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
+          <Row k="Rounds fought" v={t.rounds.toLocaleString('en')} />
+          <Row k="Best test" v={best === null ? '–' : `${Math.round(best * 100)}%`} />
+          <Row k="Rounds a second" v={t.running && t.perSecond ? t.perSecond.toFixed(1) : '–'} />
+          <Row k="Random moves" v={`${Math.round(t.exploring * 100)}%`} />
+          <Row k="Moments remembered" v={t.memories.toLocaleString('en')} />
+          <Row k="Surprise (loss)" v={t.loss ? t.loss.toFixed(4) : '–'} />
+        </dl>
+      </section>
 
-      {/* Speed Selector */}
-      <div className="bg-white border border-blue-100 rounded-xl p-3 space-y-2 shadow-2xs">
-        <div className="flex justify-between items-center text-xs text-slate-600 font-semibold">
-          <span>Simulation Speed:</span>
-          <span className="font-mono text-blue-600 font-bold">{speed}x steps/frame</span>
-        </div>
-        <div className="grid grid-cols-5 gap-1.5">
-          {[1, 5, 20, 50, 100].map((s) => (
-            <button
-              key={s}
-              onClick={() => setSpeed(s)}
-              className={`py-1.5 rounded-lg text-xs font-mono transition-all ${
-                speed === s
-                  ? 'bg-blue-600 text-white font-bold shadow-xs'
-                  : 'bg-slate-50 text-slate-600 hover:bg-blue-50 border border-slate-200'
-              }`}
-            >
-              {s}x
-            </button>
+      <section>
+        <h3 className="font-bold">What it gets rewarded for</h3>
+        <p className="mb-3 text-sm text-soft">Change these to give it a different style.</p>
+        <div className="space-y-3">
+          {REWARDS.map((r) => (
+            <label key={r.key} className="block text-sm">
+              <span className="font-semibold">{r.label}</span>
+              <input type="range" min="0" max="3" step="0.1" value={weights[r.key]} onChange={(e) => setWeights({ [r.key]: Number(e.target.value) })} />
+              <span className="flex justify-between text-xs text-soft"><span>{r.low}</span><span>{r.high}</span></span>
+            </label>
           ))}
+          <label className="block text-sm">
+            <span className="font-semibold">Learning speed</span>
+            <input type="range" min="0.0001" max="0.003" step="0.0001" value={learningRate} onChange={(e) => setLearningRate(Number(e.target.value))} />
+            <span className="flex justify-between text-xs text-soft"><span>Slow and steady</span><span>Fast and shaky</span></span>
+          </label>
         </div>
-      </div>
+      </section>
 
-      {/* Reward Shaping Sliders */}
-      <div className="bg-white border border-blue-100 rounded-xl p-3 space-y-2.5 shadow-2xs">
-        <div className="flex items-center gap-1.5 text-xs font-bold text-blue-950 border-b border-blue-50 pb-1.5">
-          <Sliders size={14} className="text-blue-600" />
-          <span>Reward Shaping Weights</span>
-        </div>
-
-        <div>
-          <div className="flex justify-between text-[11px] mb-1">
-            <span className="flex items-center gap-1 text-red-600 font-semibold">
-              <Flame size={12} /> Aggression (Hit rewards)
-            </span>
-            <span className="font-mono font-bold text-slate-700">{rewardWeights.aggression.toFixed(1)}x</span>
-          </div>
-          <input
-            type="range"
-            min="0.2"
-            max="3.0"
-            step="0.1"
-            value={rewardWeights.aggression}
-            onChange={(e) => setRewardWeights({ aggression: parseFloat(e.target.value) })}
-            className="w-full accent-blue-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
-          />
-        </div>
-
-        <div>
-          <div className="flex justify-between text-[11px] mb-1">
-            <span className="flex items-center gap-1 text-emerald-600 font-semibold">
-              <Shield size={12} /> Defense (Block rewards)
-            </span>
-            <span className="font-mono font-bold text-slate-700">{rewardWeights.defense.toFixed(1)}x</span>
-          </div>
-          <input
-            type="range"
-            min="0.2"
-            max="3.0"
-            step="0.1"
-            value={rewardWeights.defense}
-            onChange={(e) => setRewardWeights({ defense: parseFloat(e.target.value) })}
-            className="w-full accent-blue-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
-          />
-        </div>
-
-        <div>
-          <div className="flex justify-between text-[11px] mb-1">
-            <span className="flex items-center gap-1 text-blue-600 font-semibold">
-              <Compass size={12} /> Spacing (Gap close)
-            </span>
-            <span className="font-mono font-bold text-slate-700">{rewardWeights.spacing.toFixed(1)}x</span>
-          </div>
-          <input
-            type="range"
-            min="0.2"
-            max="3.0"
-            step="0.1"
-            value={rewardWeights.spacing}
-            onChange={(e) => setRewardWeights({ spacing: parseFloat(e.target.value) })}
-            className="w-full accent-blue-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
-          />
-        </div>
-      </div>
-
-      {/* DQN Hyperparameters */}
-      <div className="bg-white border border-blue-100 rounded-xl p-3 space-y-2.5 shadow-2xs">
-        <div className="flex items-center justify-between text-xs font-bold text-blue-950 border-b border-blue-50 pb-1.5">
-          <span>Hyperparameters</span>
-          <span className="text-[10px] font-mono text-blue-600 font-medium">ε: {dqnAgent.epsilon.toFixed(2)}</span>
-        </div>
-
-        <div>
-          <div className="flex justify-between text-[11px] mb-1">
-            <span className="text-slate-600 font-medium">Learning Rate (α)</span>
-            <span className="font-mono font-bold text-slate-700">{dqnConfig.learningRate}</span>
-          </div>
-          <input
-            type="range"
-            min="0.001"
-            max="0.02"
-            step="0.001"
-            value={dqnConfig.learningRate}
-            onChange={(e) => setDQNConfig({ learningRate: parseFloat(e.target.value) })}
-            className="w-full accent-blue-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
-          />
-        </div>
-
-        <div>
-          <div className="flex justify-between text-[11px] mb-1">
-            <span className="text-slate-600 font-medium">Exploration (Epsilon ε)</span>
-            <span className="font-mono font-bold text-slate-700">{dqnAgent.epsilon.toFixed(2)}</span>
-          </div>
-          <input
-            type="range"
-            min="0.02"
-            max="0.9"
-            step="0.02"
-            value={dqnAgent.epsilon}
-            onChange={(e) => setEpsilon(parseFloat(e.target.value))}
-            className="w-full accent-blue-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
-          />
-        </div>
-      </div>
+      <ModelVault />
+      <button
+        className="quiet w-full" disabled={!t.rounds}
+        onClick={() => { if (window.confirm(`Forget everything your robot learned in ${t.rounds} rounds?`)) forgetTraining(); }}
+      >
+        Start over with a new robot
+      </button>
     </div>
+  );
+}
+
+function Row({ k, v }: { k: string; v: string }) {
+  return (
+    <div className="flex justify-between gap-2 border-b border-line py-1">
+      <dt className="text-soft">{k}</dt>
+      <dd className="font-bold tabular-nums">{v}</dd>
+    </div>
+  );
+}
+
+function Curve() {
+  const tests = useFightStore((s) => s.training.tests);
+  const W = 300, H = 120, end = Math.max(100, tests[tests.length - 1]?.round ?? 0);
+  const x = (r: number) => 30 + (r / end) * (W - 36), y = (w: number) => 8 + (1 - w) * (H - 28);
+  // Each test is only 40 rounds, so the line follows the average of the last few.
+  const line = tests.map((t, i) => {
+    const near = tests.slice(Math.max(0, i - 2), i + 1);
+    return `${x(t.round).toFixed(1)},${y(near.reduce((a, b) => a + b.wins, 0) / near.length).toFixed(1)}`;
+  });
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="w-full rounded-xl bg-panel" role="img" aria-label="Chart of wins against the Contender as training goes on">
+      {[0, 0.5, 1].map((v) => (
+        <g key={v}>
+          <line x1="30" x2={W - 6} y1={y(v)} y2={y(v)} stroke="#43356b" strokeDasharray={v === 0.5 ? '3 4' : undefined} />
+          <text x="25" y={y(v) + 3.5} textAnchor="end" fontSize="10" fill="#bfb2de">{v * 100}%</text>
+        </g>
+      ))}
+      <text x="30" y={H - 5} fontSize="10" fill="#bfb2de">0</text>
+      <text x={W - 6} y={H - 5} textAnchor="end" fontSize="10" fill="#bfb2de">{end.toLocaleString('en')} rounds</text>
+      {tests.map((t) => <circle key={t.round} cx={x(t.round)} cy={y(t.wins)} r="1.8" fill="#ffc93c" opacity=".45" />)}
+      {line.length > 1 && <polyline points={line.join(' ')} fill="none" stroke="#ffc93c" strokeWidth="2.5" strokeLinejoin="round" />}
+      {!tests.length && <text x={W / 2 + 12} y={H / 2 - 12} textAnchor="middle" fontSize="12" fill="#f6f0ff">Start training to draw this line</text>}
+    </svg>
   );
 }

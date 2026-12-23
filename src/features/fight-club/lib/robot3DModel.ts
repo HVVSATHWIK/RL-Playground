@@ -359,7 +359,26 @@ export class Robot3DModel {
       targetRearArmX = -0.45 + stride * 0.55;
     }
 
-    if (anim === 'punching') {
+    const windingUp = fighter.attack !== null && fighter.windup > 1;
+    if (windingUp && fighter.attack === 'kick') {
+      // The tell: knee up, leaning back, glowing. This is the moment to block or dodge.
+      targetLeadLegX = -1.25;
+      targetLeadCalfX = 1.75;
+      targetRearLegX = 0.1;
+      targetTorsoRotX = -0.3;
+      targetTorsoRotY = 0.35;
+      targetLeadArmX = 0.1;
+      targetRearArmX = -0.9;
+      targetThrusterScale = 1.6;
+      this.accentMaterial.emissive.setHex(0xffb020);
+      this.accentMaterial.emissiveIntensity = 0.9;
+    } else if (windingUp) {
+      targetTorsoRotY = (fighter.strikeHand || 0) === 1 ? 0.5 : -0.4;
+      targetLeadArmX = 0.35;
+      targetRearArmX = 0.35;
+      targetLeadForearmX = -1.9;
+      targetRearForearmX = -1.9;
+    } else if (anim === 'punching') {
       const useRearCross = (fighter.strikeHand || 0) === 1;
       if (!useRearCross) {
         targetLeadArmX = -Math.PI * 0.52;

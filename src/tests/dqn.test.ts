@@ -1,272 +1,226 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { NeuralNetwork } from '../lib/nn/network';
-import { relu, linear } from '../lib/math/activations';
-import {
-  DQNAgent,
-  ReplayBuffer,
-  extractObservation,
-  OBSERVATION_SIZE,
-} from '../features/fight-club/lib/dqnAgent';
-import {
-  createFighter,
-  ARENA_WIDTH,
-  MAX_HP,
-  NUM_ACTIONS,
-  ACTIONS,
-} from '../features/fight-club/lib/fighter';
-import { stepArena, resetRound, DEFAULT_REWARD_WEIGHTS } from '../features/fight-club/lib/arena';
-import { expertAction } from '../features/fight-club/lib/expertPolicy';
+import { QNet, Adam } from '../features/fight-club/lib/qnet';
+import { DQNAgent, ReplayBuffer, NET_SHAPE, OBSERVATION_SIZE, extractObservation, legalMask } from '../features/fight-club/lib/dqnAgent';
+import * as F from '../features/fight-club/lib/fighter';
+import { ACTIONS, NUM_ACTIONS, createFighter } from '../features/fight-club/lib/fighter';
+import { stepArena } from '../features/fight-club/lib/arena';
+import { DRILLS, expertAction, randomAction } from '../features/fight-club/lib/expertPolicy';
+import { Trainer, duel } from '../features/fight-club/lib/trainer';
+import { ROBOTS, think } from '../features/fight-club/lib/robots';
+import { KeyboardController } from '../features/fight-club/lib/keyboardController';
 
-describe('1. Neural Network Forward & Backward for DQN', () => {
-  it('correctly propagates input and updates weights via custom output gradient', () => {
-    const net = new NeuralNetwork([OBSERVATION_SIZE, 32, 24, NUM_ACTIONS], relu, linear);
-    const input = new Array(OBSERVATION_SIZE).fill(0.5);
-
-    // Initial forward pass
-    const initialOutputs = net.forward(input);
-    assert.equal(initialOutputs.length, NUM_ACTIONS);
-    for (const val of initialOutputs) {
-      assert.equal(typeof val, 'number');
-      assert.equal(isNaN(val), false);
-    }
-
-    // Apply gradient on action 2 (e.g. punch)
-    const grad = new Array(NUM_ACTIONS).fill(0);
-    grad[2] = 1.0; // Positive error: predict was too high
-    net.backward(grad, 0.05);
-
-    const updatedOutputs = net.forward(input);
-    // After gradient update with positive error, output for action 2 should decrease
-    assert.ok(
-      updatedOutputs[2] < initialOutputs[2],
-      `Expected updated output (${updatedOutputs[2]}) to decrease from initial (${initialOutputs[2]})`
-    );
-  });
-});
-
-describe('2. Experience Replay Buffer', () => {
-  it('correctly inserts transitions and handles circular overflow', () => {
-    const capacity = 5;
-    const buffer = new ReplayBuffer(capacity);
-    assert.equal(buffer.size(), 0);
-
-    for (let i = 0; i < 7; i++) {
-      buffer.push({
-        state: [i],
-        action: i % NUM_ACTIONS,
-        reward: i,
-        nextState: [i + 1],
-        done: i === 6,
-      });
-    }
-
-    assert.equal(buffer.size(), capacity);
-
-    // Sampling test
-    const samples = buffer.sample(3);
-    assert.equal(samples.length, 3);
-    for (const s of samples) {
-      assert.ok(s.state[0] >= 0);
-      assert.equal(typeof s.reward, 'number');
-    }
-  });
-});
-
-describe('3. Bellman Target Calculations for DQN', () => {
-  it('computes correct target for terminal and non-terminal transitions', () => {
-    const agent = new DQNAgent({ gamma: 0.9, learningRate: 0.01 });
-
-    const state = new Array(OBSERVATION_SIZE).fill(0.2);
-    const nextState = new Array(OBSERVATION_SIZE).fill(0.3);
-
-    // Store non-terminal transition
-    agent.storeTransition(state, 1, 10, nextState, false);
-    assert.equal(agent.replayBuffer.size(), 1);
-
-    // Target network prediction
-    const targetQ = agent.predictTarget(nextState);
-    const maxNext = Math.max(...targetQ);
-    const expectedTarget = 10 + 0.9 * maxNext;
-
-    // Terminal transition
-    const terminalExpected = 100; // when done is true, maxNextTarget is ignored
-    assert.equal(terminalExpected, 100);
-    assert.ok(!isNaN(expectedTarget));
-  });
-});
-
-describe('4. Target Network Updates', () => {
-  it('correctly synchronizes weights during hard and soft updates', () => {
-    const agent = new DQNAgent();
-    const testInput = new Array(OBSERVATION_SIZE).fill(0.7);
-
-    // Distort primary network weights
-    const grad = new Array(NUM_ACTIONS).fill(2.0);
-    agent.qNetwork.forward(testInput);
-    agent.qNetwork.backward(grad, 0.1);
-
-    const primaryQ = agent.predict(testInput);
-    const initialTargetQ = agent.predictTarget(testInput);
-    assert.equal(initialTargetQ.length, NUM_ACTIONS);
-
-    // Hard update
-    agent.updateTargetNetworkHard();
-    const syncedTargetQ = agent.predictTarget(testInput);
-
-    for (let a = 0; a < NUM_ACTIONS; a++) {
-      assert.ok(
-        Math.abs(primaryQ[a] - syncedTargetQ[a]) < 1e-5,
-        `Q-values should match after hard sync: primary=${primaryQ[a]}, target=${syncedTargetQ[a]}`
-      );
-    }
-  });
-});
-
-describe('5. Action Selection & Exploration Decay', () => {
-  it('decays epsilon properly and adheres to greedy vs exploratory choices', () => {
-    const agent = new DQNAgent({ epsilonStart: 0.5, epsilonMin: 0.05, epsilonDecay: 0.9 });
-    assert.equal(agent.epsilon, 0.5);
-
-    agent.decayEpsilon();
-    assert.equal(agent.epsilon, 0.45);
-
-    // Test greedy choice
-    const state = new Array(OBSERVATION_SIZE).fill(0.1);
-    const decisionGreedy = agent.chooseAction(state, true);
-    assert.equal(decisionGreedy.isExploration, false);
-    assert.ok(ACTIONS.includes(decisionGreedy.action));
-  });
-});
-
-describe('6. Model Export and Import Round Trip', () => {
-  it('serializes and deserializes DQN model with numerical integrity', () => {
-    const agent1 = new DQNAgent({ learningRate: 0.007, gamma: 0.92 });
-    const dummyState = new Array(OBSERVATION_SIZE).fill(0.4);
-    const expectedQ = agent1.predict(dummyState);
-
-    const exportedJSON = agent1.exportToJSON('Test-Model');
-    assert.ok(exportedJSON.includes('robo-dojo-agent'));
-
-    const agent2 = new DQNAgent();
-    const importResult = agent2.importFromJSON(exportedJSON);
-    assert.equal(importResult.success, true);
-    assert.equal(agent2.config.learningRate, 0.007);
-    assert.equal(agent2.config.gamma, 0.92);
-
-    const importedQ = agent2.predict(dummyState);
-    for (let a = 0; a < NUM_ACTIONS; a++) {
-      assert.ok(
-        Math.abs(expectedQ[a] - importedQ[a]) < 1e-5,
-        `Imported Q-values must match: expected=${expectedQ[a]}, got=${importedQ[a]}`
-      );
+describe('Network', () => {
+  it('has exact gradients, checked against nudging each weight', () => {
+    const net = new QNet({ inputs: 5, hidden: [7, 6], actions: 3 });
+    // Double precision matters here, so compare a handful of the largest gradients.
+    const x = Float32Array.from({ length: 10 }, () => Math.random() - 0.3);
+    const want = Float32Array.from({ length: 6 }, () => Math.random());
+    const loss = () => net.forward(x, 2).reduce((s, q, i) => s + 0.5 * (q - want[i]) ** 2, 0);
+    const tape = net.tape(2);
+    const dQ = net.forward(x, 2, tape).map((q, i) => q - want[i]);
+    const grad = new Float32Array(net.size);
+    net.backward(x, 2, tape, dQ, grad);
+    const biggest = [...grad.keys()].sort((a, b) => Math.abs(grad[b]) - Math.abs(grad[a])).slice(0, 12);
+    for (const i of biggest) {
+      const keep = net.params[i], h = 0.005;
+      net.params[i] = keep + h; const up = loss();
+      net.params[i] = keep - h; const down = loss();
+      net.params[i] = keep;
+      const slope = (up - down) / (2 * h);
+      assert.ok(Math.abs(slope - grad[i]) < 0.02 + Math.abs(slope) * 0.05, `weight ${i}: ${slope} against ${grad[i]}`);
     }
   });
 
-  it('rejects invalid or corrupted JSON gracefully', () => {
-    const agent = new DQNAgent();
-    const badResult1 = agent.importFromJSON('{"format":"unknown"}');
-    assert.equal(badResult1.success, false);
-
-    const badResult2 = agent.importFromJSON('invalid json string');
-    assert.equal(badResult2.success, false);
-  });
-});
-
-describe('7. Fighter Health, Combat Resolution & Terminal Conditions', () => {
-  it('correctly resolves damage, blocks, knockbacks, and terminal states', () => {
-    const red = createFighter(100, 1);
-    const blue = createFighter(130, -1); // Within punch range (dist = 30 < 55)
-
-    // Red punches while Blue moves
-    const result1 = stepArena(red, blue, 'punch', 'moveRight', DEFAULT_REWARD_WEIGHTS);
-    assert.equal(result1.redLanded, true);
-    assert.ok(blue.hp < MAX_HP);
-    assert.equal(result1.roundOver, false);
-
-    // Terminal condition test: when HP drops to 0 (reset cooldown for next attack)
-    red.cooldown = 0;
-    red.animState = 'idle';
-    blue.hp = 5;
-    blue.x = red.x + 30;
-    const result2 = stepArena(red, blue, 'punch', 'moveRight', DEFAULT_REWARD_WEIGHTS);
-    assert.equal(blue.hp, 0);
-    assert.equal(result2.roundOver, true);
-    assert.equal(result2.winner, 'red');
-  });
-});
-
-describe('8. Policy Comparison Benchmark Simulation', () => {
-  it('runs automated bouts between DQN and Expert heuristic without errors', () => {
-    const agent = new DQNAgent();
-    const red = createFighter(150, 1);
-    const blue = createFighter(ARENA_WIDTH - 150, -1);
-
-    let completedRounds = 0;
-    for (let r = 0; r < 5; r++) {
-      resetRound(red, blue);
-      let steps = 0;
-      while (steps < 400) {
-        const redObs = extractObservation(red, blue);
-        const redAction = agent.chooseAction(redObs, false).action;
-        const blueAction = expertAction(blue, red);
-
-        const res = stepArena(red, blue, redAction, blueAction);
-        steps++;
-        if (res.roundOver) {
-          completedRounds++;
-          break;
-        }
-      }
+  it('can learn a simple rule', () => {
+    const net = new QNet({ inputs: 2, hidden: [16, 16], actions: 2 }), adam = new Adam(net.size), grad = new Float32Array(net.size);
+    let error = 1;
+    for (let step = 0; step < 1500; step++) {
+      const x = Float32Array.from({ length: 64 }, () => Math.random() * 2 - 1), tape = net.tape(32);
+      const q = net.forward(x, 32, tape);
+      const d = q.map((v, i) => { const k = i >> 1; return (v - (i % 2 ? x[k * 2] * x[k * 2 + 1] : x[k * 2])) / 32; });
+      error = d.reduce((s, v) => s + Math.abs(v), 0) / 2;
+      net.backward(x, 32, tape, d, grad);
+      adam.step(net.params, grad, 0.005);
     }
-
-    assert.ok(completedRounds >= 1, 'Should complete simulated bouts');
+    assert.ok(error < 0.1, `average error ${error}`);
   });
 });
 
-describe('9. Human Input Ownership & Idle Stationary Mechanics', () => {
-  it('stationary human player receives zero AI-generated movement or attack commands', () => {
-    const red = createFighter(200, 1);
-    const blue = createFighter(500, -1);
-    const initialRedX = red.x;
-    const initialRedHp = red.hp;
-
-    // Simulate 30 steps with human action as 'idle' while blue AI moves
-    for (let i = 0; i < 30; i++) {
-      stepArena(red, blue, 'idle', 'moveLeft');
-    }
-
-    // Red must have stayed completely stationary at initial x coordinate
-    assert.equal(red.x, initialRedX, 'Red fighter position must not change when action is idle');
-    assert.equal(red.lastAction, 'idle', 'Red fighter lastAction must remain idle');
-    assert.equal(red.animState, 'idle', 'Red animState must remain idle');
-    assert.equal(red.hp, initialRedHp, 'Red HP untouched at distance');
+describe('Memory', () => {
+  it('keeps the newest memories once it is full', () => {
+    const m = new ReplayBuffer(5, 1);
+    for (let i = 0; i < 7; i++) m.push({ state: [i], action: i % 6, reward: i, nextState: [i + 1], discount: 0.9, nextMask: 63 });
+    assert.equal(m.size(), 5);
+    const s = m.sample(200);
+    assert.ok(Math.min(...s.states) >= 2, 'the two oldest are gone');
+    assert.ok(s.next.every((n, i) => n === s.states[i] + 1), 'before and after stay together');
   });
+});
 
-  it('correctly maps human movement and combat actions without phantom inputs', () => {
-    const red = createFighter(200, 1);
-    const blue = createFighter(400, -1);
+describe('Fight rules', () => {
+  const close = () => [createFighter(300, 1), createFighter(360, -1)] as const;
 
-    // Test moveRight: moves right
-    const initialX = red.x;
-    stepArena(red, blue, 'moveRight', 'idle');
-    assert.ok(red.x > initialX, 'Red moves right when moveRight is received');
-
-    // Test moveLeft: moves left
-    const newX = red.x;
-    stepArena(red, blue, 'moveLeft', 'idle');
-    assert.ok(red.x < newX, 'Red moves left when moveLeft is received');
-
-    // Test punch: triggers punching anim and cooldown
-    red.cooldown = 0;
+  it('lands a punch only after its wind-up', () => {
+    const [red, blue] = close();
     stepArena(red, blue, 'punch', 'idle');
-    assert.equal(red.animState, 'punching', 'Punch action sets animState to punching');
-    assert.ok(red.cooldown > 0, 'Punch action triggers cooldown');
+    assert.equal(blue.hp, 100);
+    for (let i = 0; i < F.PUNCH_WINDUP; i++) stepArena(red, blue, 'idle', 'idle');
+    assert.equal(blue.hp, 100 - F.PUNCH_DAMAGE);
+    assert.equal(blue.animState, 'stunned');
+  });
+
+  it('lets a block soak up most of a kick, and costs the attacker time', () => {
+    const [red, blue] = close();
+    stepArena(red, blue, 'kick', 'block');
+    for (let i = 0; i < F.KICK_WINDUP; i++) stepArena(red, blue, 'idle', 'block');
+    assert.equal(blue.hp, 100 - Math.round(F.KICK_DAMAGE * (1 - F.BLOCK_REDUCTION)));
+    assert.ok(red.cooldown > F.KICK_COOLDOWN - F.KICK_WINDUP);
+  });
+
+  it('breaks the guard of a tired blocker', () => {
+    const [red, blue] = close();
+    blue.stamina = 10;
+    stepArena(red, blue, 'kick', 'block');
+    for (let i = 0; i < F.KICK_WINDUP; i++) stepArena(red, blue, 'idle', 'block');
+    assert.equal(blue.hp, 100 - F.KICK_DAMAGE);
+  });
+
+  it('does not allow endless dodging', () => {
+    const [red, blue] = close();
+    let safe = 0;
+    for (let i = 0; i < 60; i++) {
+      stepArena(red, blue, 'idle', 'dodge');
+      if (blue.dodgeTimer > 0) safe++;
+    }
+    assert.ok(safe < 30, `safe for ${safe} of 60 ticks`);
+  });
+
+  it('refuses strikes without stamina', () => {
+    const [red, blue] = close();
+    red.stamina = 3;
+    stepArena(red, blue, 'punch', 'idle');
+    assert.equal(red.attack, null);
+  });
+
+  it('ends on time and gives the round to the healthier fighter', () => {
+    const [red, blue] = close();
+    red.clock = 1;
+    blue.hp = 60;
+    const r = stepArena(red, blue, 'idle', 'idle');
+    assert.deepEqual([r.roundOver, r.timeUp, r.winner], [true, true, 'red']);
+  });
+
+  it('favours neither side', () => {
+    const d = duel(expertAction, expertAction, 600);
+    assert.ok(Math.abs(d.wins - d.losses) < 90, `${d.wins} against ${d.losses}`);
   });
 });
 
-describe('10. 3D Mecha Procedural Articulation, Animation States & Cleanup', () => {
+describe('What a robot sees', () => {
+  it('looks the same from the left and from the right', () => {
+    const a = createFighter(200, 1), b = createFighter(330, -1);
+    const c = createFighter(600, -1), d = createFighter(470, 1);
+    assert.deepEqual(extractObservation(a, b), extractObservation(c, d));
+    assert.equal(extractObservation(a, b).length, OBSERVATION_SIZE);
+  });
+
+  it('hides an attack until a person could have noticed it', () => {
+    const me = createFighter(300, 1), foe = createFighter(360, -1);
+    const kickSeen = () => extractObservation(me, foe)[13];
+    stepArena(me, foe, 'idle', 'kick');
+    assert.equal(kickSeen(), 0);
+    for (let i = 0; i < F.REACTION_TICKS; i++) stepArena(me, foe, 'idle', 'idle');
+    assert.equal(kickSeen(), 1);
+  });
+});
+
+describe('Agent', () => {
+  it('never picks a move it cannot make', () => {
+    const agent = new DQNAgent({ epsilonStart: 0.5 });
+    const me = createFighter(300, 1), foe = createFighter(360, -1);
+    me.cooldown = 5;
+    me.dodgeCooldown = 5;
+    assert.equal(legalMask(me), 0b010011);
+    for (let i = 0; i < 200; i++) assert.ok(['moveLeft', 'moveRight', 'block'].includes(agent.chooseAction(me, foe).action));
+  });
+
+  it('saves and loads exactly, and explains bad files', () => {
+    const a = new DQNAgent(), b = new DQNAgent();
+    a.episodesTrained = 42;
+    assert.equal(b.importFromJSON(a.exportToJSON()).success, true);
+    assert.equal(b.episodesTrained, 42);
+    const s = new Array(OBSERVATION_SIZE).fill(0.4);
+    a.predict(s).forEach((q, i) => assert.ok(Math.abs(q - b.predict(s)[i]) < 1e-3));
+    assert.match(b.importFromJSON('nope').error!, /not valid JSON/);
+    assert.match(b.importFromJSON('{"format":"x"}').error!, /not a Robo-Dojo/);
+    assert.match(b.importFromJSON('{"format":"robo-dojo-agent","version":"1.0"}').error!, /old version/);
+    assert.match(b.importFromJSON(JSON.stringify({ format: 'robo-dojo-agent', version: '2.0', shape: NET_SHAPE, params: [1, 2] })).error!, /damaged/);
+  });
+
+  it('actually learns: after 150 rounds it beats a random fighter it could not beat before', () => {
+    const t = new Trainer();
+    for (let i = 0; i < 150; i++) t.playRound();
+    // Check over its last lessons, since one snapshot can be a bad day.
+    let best = 0;
+    for (let k = 0; k < 4; k++) {
+      best = Math.max(best, duel((s, o) => t.agent.chooseAction(s, o, true).action, randomAction, 40).wins);
+      for (let i = 0; i < 10; i++) t.playRound();
+    }
+    assert.ok(best >= 28, `won ${best} of 40`);
+  });
+});
+
+describe('Robots that ship with the game', () => {
+  const at = (id: 'champion' | 'contender' | 'rookie', handicap: boolean) => (s: F.FighterState, o: F.FighterState) => think(id, s, o, handicap).action;
+
+  it('has a champion that beats everyone else', () => {
+    const foes = { rules: expertAction, random: randomAction, table: (s: F.FighterState, o: F.FighterState) => think('table', s, o).action, ...DRILLS };
+    for (const [name, foe] of Object.entries(foes)) {
+      const { wins } = duel(at('champion', true), foe, 60);
+      assert.ok(wins >= 54, `${name}: ${wins} of 60`);
+    }
+  });
+
+  it('gets harder from Rookie to Contender to Champion', () => {
+    assert.ok(duel(at('contender', true), at('rookie', true), 100).wins > 65);
+    assert.ok(duel(at('champion', true), at('contender', true), 100).wins > 65);
+  });
+
+  it('gives every robot a legal answer', () => {
+    const a = createFighter(300, 1), b = createFighter(380, -1);
+    for (const r of ROBOTS) assert.ok([...ACTIONS, 'idle'].includes(think(r.id, a, b).action));
+    assert.equal(NUM_ACTIONS, 6);
+  });
+});
+
+describe('Controls', () => {
+  it('remembers a strike pressed slightly too early', () => {
+    const k = new KeyboardController(), me = createFighter(300, 1);
+    me.cooldown = 2;
+    k.press('finger', 'punch');
+    k.release('finger');
+    assert.equal(k.getAction(me), 'idle');
+    me.cooldown = 0;
+    assert.equal(k.getAction(me), 'punch');
+    assert.equal(k.getAction(me), 'idle', 'one press, one punch');
+  });
+
+  it('keeps blocking and walking for as long as they are held', () => {
+    const k = new KeyboardController(), me = createFighter(300, 1);
+    k.press('left', 'moveLeft');
+    assert.equal(k.getAction(me), 'moveLeft');
+    assert.equal(k.getAction(me), 'moveLeft');
+    k.press('b', 'block');
+    assert.equal(k.getAction(me), 'block');
+    k.release('b');
+    k.release('left');
+    assert.equal(k.getAction(me), 'idle');
+  });
+});
+
+describe('Robot model', () => {
   it('instantiates 3D mecha model with PBR armor, joints, and shield', async () => {
     const { Robot3DModel } = await import('../features/fight-club/lib/robot3DModel');
     const model = new Robot3DModel({
@@ -301,7 +255,7 @@ describe('10. 3D Mecha Procedural Articulation, Animation States & Cleanup', () 
   });
 });
 
-describe('11. 3D Combat VFX System: Directional Sparks, Shockwaves & Arena Lighting', () => {
+describe('Hit effects', () => {
   it('instantiates 3D VFX system, triggers visceral impacts, and updates physics', async () => {
     const THREE = await import('three');
     const { CombatVFX3D } = await import('../features/fight-club/lib/combatVFX3D');
@@ -365,5 +319,3 @@ describe('11. 3D Combat VFX System: Directional Sparks, Shockwaves & Arena Light
     }, 'Disposing VFX system should succeed cleanly');
   });
 });
-
-

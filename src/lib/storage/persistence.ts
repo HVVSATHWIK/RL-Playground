@@ -9,12 +9,7 @@ const DB_VERSION = 1;
 
 export interface StoredDQNData {
   serializedJson: string;
-  redWins: number;
-  blueWins: number;
-  draws: number;
-  round: number;
-  dqnEpisodeRewards: number[];
-  dqnRecentWins: boolean[];
+  tests: { round: number; wins: number }[];
   rewardWeights: any;
   timestamp: number;
 }

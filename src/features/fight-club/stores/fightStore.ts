@@ -1,791 +1,256 @@
 import { create } from 'zustand';
-import {
-  createFighter,
-  discretizeState,
-  ACTIONS,
-  ARENA_WIDTH,
-  type FighterState,
-  type Action,
-} from '../lib/fighter';
-import { stepArena, resetRound, type RewardWeights, DEFAULT_REWARD_WEIGHTS } from '../lib/arena';
-import { FightAgent } from '../lib/fightAgent';
-import { expertAction, warmStartAgent, warmStartDQNAgent } from '../lib/expertPolicy';
-import { DQNAgent, extractObservation, type DQNConfig, DEFAULT_DQN_CONFIG } from '../lib/dqnAgent';
+import { type Action, type FighterState, createFighter } from '../lib/fighter';
+import { type RewardWeights, DEFAULT_REWARD_WEIGHTS, resetRound, stepArena } from '../lib/arena';
+import { DEFAULT_DQN_CONFIG, DQNAgent } from '../lib/dqnAgent';
+import { type RobotId, brainOf, robotName, think } from '../lib/robots';
 import { globalKeyboardController } from '../lib/keyboardController';
+import { setMuted, sound } from '../lib/sound';
+import type { Command, Progress } from '../lib/trainer.worker';
 import { persistenceService } from '../../../lib/storage/persistence';
 
-export type RoboMode = 'dojo' | 'train' | 'eval' | 'showtime';
-export type FighterPolicy = 'human' | 'dqn' | 'tabular' | 'expert';
-
-export interface EvalBenchmarkResult {
-  totalRounds: number;
-  redPolicy: FighterPolicy;
-  bluePolicy: FighterPolicy;
-  redWins: number;
-  blueWins: number;
-  draws: number;
-  avgRedHpRemaining: number;
-  avgBlueHpRemaining: number;
-}
+export type RoboMode = 'fight' | 'train' | 'test' | 'watch';
+export type Who = 'human' | RobotId;
+export const nameOf = (w: Who) => (w === 'human' ? 'You' : robotName(w));
+export const ROUNDS_TO_WIN = 3;
 
 export interface HitEvent {
   id: number;
   attacker: 'red' | 'blue';
-  target: 'red' | 'blue';
-  damage: number;
   isCrit: boolean;
   isBlocked: boolean;
   attackType: 'punch' | 'kick';
-  x: number;
-  timestamp: number;
 }
+export interface Training {
+  running: boolean;
+  rounds: number;
+  exploring: number;
+  loss: number;
+  memories: number;
+  perSecond: number;
+  tests: { round: number; wins: number }[];
+}
+const NO_TRAINING: Training = { running: false, rounds: 0, exploring: 1, loss: 0, memories: 0, perSecond: 0, tests: [] };
 
 interface FightState {
-  lastHitEvent: HitEvent | null;
   mode: RoboMode;
-  redPolicy: FighterPolicy;
-  bluePolicy: FighterPolicy;
-
-  dqnAgent: DQNAgent;
-  redTabularAgent: FightAgent;
-  blueTabularAgent: FightAgent;
-
+  redWho: Who;
+  blueWho: RobotId;
   red: FighterState;
   blue: FighterState;
-
   round: number;
-  stepCount: number;
-  maxSteps: number;
   redWins: number;
   blueWins: number;
-  draws: number;
-  roundRewards: { red: number; blue: number }[];
   runState: 'idle' | 'running' | 'paused';
   speed: number;
+  /** Set for a moment after each round. */
   lastWinner: 'red' | 'blue' | 'draw' | null;
+  byTime: boolean;
   announceTimer: number;
-  redHitsThisRound: number;
-  blueHitsThisRound: number;
+  matchOver: boolean;
+  lastHitEvent: HitEvent | null;
+  redQ: number[] | null;
+  blueQ: number[] | null;
+  redAction: Action;
+  blueAction: Action;
 
-  lastRedQValues: number[];
-  lastBlueQValues: number[];
-  lastRedAction: Action;
-  lastBlueAction: Action;
-  queuedHumanAction: Action | null;
-
-  epsilon: number;
-  alpha: number;
-  gamma: number;
-  useExpertStart: boolean;
-
-  rewardWeights: RewardWeights;
-  dqnConfig: DQNConfig;
-  dqnLossHistory: number[];
-  dqnEpisodeRewards: number[];
-  dqnRecentWins: boolean[];
-  trainingTargetEpisodes: number;
-  isTrainingActive: boolean;
-
-  evalResults: EvalBenchmarkResult | null;
-  evalTargetRounds: number;
-
-  isShowtime: boolean;
-
-  setMode: (mode: RoboMode) => void;
-  setRedPolicy: (p: FighterPolicy) => void;
-  setBluePolicy: (p: FighterPolicy) => void;
-  dispatchHumanAction: (action: Action) => void;
-
-  step: () => void;
-  play: () => void;
-  pause: () => void;
-  reset: () => void;
-  resetAgents: () => void;
-  setSpeed: (s: number) => void;
-
-  setEpsilon: (v: number) => void;
-  setAlpha: (v: number) => void;
-  setGamma: (v: number) => void;
-  setUseExpertStart: (v: boolean) => void;
-  setShowtime: (v: boolean) => void;
-
-  setRewardWeights: (weights: Partial<RewardWeights>) => void;
-  setDQNConfig: (config: Partial<DQNConfig>) => void;
-  setTrainingTargetEpisodes: (episodes: number) => void;
-  warmStartDQN: () => void;
-  startTrainingStudio: () => void;
-  stopTrainingStudio: () => void;
-  runBenchmark: (rounds?: number, opponentPolicy?: FighterPolicy) => void;
-
-  exportDQNModel: () => string;
-  importDQNModel: (jsonString: string) => { success: boolean; error?: string };
-  loadPresetDQN: (preset: 'balanced' | 'aggressive' | 'defensive') => void;
-  loadFromPersistence: () => Promise<void>;
-  saveToPersistence: () => Promise<void>;
+  training: Training;
+  weights: RewardWeights;
+  learningRate: number;
 
   view3D: boolean;
+  muted: boolean;
+
+  setMode: (m: RoboMode) => void;
+  setRed: (w: Who) => void;
+  setBlue: (w: RobotId) => void;
+  setSpeed: (s: number) => void;
   setView3D: (v: boolean) => void;
-  toggle3D: () => void;
+  setMuted: (v: boolean) => void;
+  play: () => void;
+  pause: () => void;
+  newMatch: () => void;
+  step: () => void;
+
+  startTraining: () => void;
+  pauseTraining: () => void;
+  forgetTraining: () => void;
+  setWeights: (w: Partial<RewardWeights>) => void;
+  setLearningRate: (v: number) => void;
+  exportRobot: () => string;
+  importRobot: (json: string) => { success: boolean; error?: string };
+  restore: () => Promise<void>;
 }
 
-let hitEventCounter = 0;
+let hits = 0;
+let worker: Worker | null = null;
+let lastSave = 0;
+
+const fresh = () => {
+  const red = createFighter(250, 1), blue = createFighter(550, -1);
+  return {
+    red, blue, round: 1, redWins: 0, blueWins: 0, lastWinner: null, byTime: false, announceTimer: 0, matchOver: false,
+    lastHitEvent: null, redQ: null, blueQ: null, redAction: 'idle' as Action, blueAction: 'idle' as Action,
+  };
+};
 
 export const useFightStore = create<FightState>((set, get) => {
-  const dqnAgent = new DQNAgent();
-  const redTabular = new FightAgent(0.3, 0.2, 0.9);
-  const blueTabular = new FightAgent(0.3, 0.2, 0.9);
+  const tell = (c: Command) => {
+    if (!worker) {
+      worker = new Worker(new URL('../lib/trainer.worker.ts', import.meta.url), { type: 'module' });
+      worker.onmessage = (e: MessageEvent<Progress>) => learnt(e.data);
+    }
+    worker.postMessage(c);
+  };
 
-  try {
-    warmStartDQNAgent(dqnAgent, 35);
-    warmStartAgent(redTabular, 100);
-    warmStartAgent(blueTabular, 100);
-  } catch {
-    // Fallback if environment doesn't allow pre-seed
-  }
+  const learnt = (p: Progress) => {
+    const { training } = get();
+    if (!training.running) return; // a late message after pausing
+    brainOf('mine')!.loadParams(p.params, p.rounds);
+    set({
+      training: {
+        ...training, rounds: p.rounds, exploring: p.exploring, loss: p.loss, memories: p.memories,
+        perSecond: training.perSecond ? training.perSecond * 0.8 + p.perSecond * 0.2 : p.perSecond,
+        tests: p.test ? [...training.tests, p.test].slice(-400) : training.tests,
+      },
+    });
+    if (Date.now() - lastSave > 8000) save();
+  };
+
+  const save = () => {
+    lastSave = Date.now();
+    const { training, weights } = get();
+    void persistenceService.saveDQN({ serializedJson: get().exportRobot(), tests: training.tests, rewardWeights: weights, timestamp: Date.now() });
+  };
 
   return {
-    lastHitEvent: null,
-    mode: 'dojo',
-    redPolicy: 'human',
-    bluePolicy: 'dqn',
-
-    dqnAgent,
-    redTabularAgent: redTabular,
-    blueTabularAgent: blueTabular,
-
-    red: createFighter(150, 1),
-    blue: createFighter(ARENA_WIDTH - 150, -1),
-
-    round: 1,
-    stepCount: 0,
-    maxSteps: 800,
-    redWins: 0,
-    blueWins: 0,
-    draws: 0,
-    roundRewards: [],
+    mode: 'fight',
+    redWho: 'human',
+    blueWho: 'rookie',
+    ...fresh(),
     runState: 'idle',
     speed: 1,
-    lastWinner: null,
-    announceTimer: 0,
-    redHitsThisRound: 0,
-    blueHitsThisRound: 0,
-
-    lastRedQValues: [0, 0, 0, 0, 0, 0],
-    lastBlueQValues: [0, 0, 0, 0, 0, 0],
-    lastRedAction: 'idle',
-    lastBlueAction: 'idle',
-    queuedHumanAction: null,
-
-    epsilon: 0.2,
-    alpha: 0.2,
-    gamma: 0.9,
-    useExpertStart: true,
-
-    rewardWeights: { ...DEFAULT_REWARD_WEIGHTS },
-    dqnConfig: { ...DEFAULT_DQN_CONFIG },
-    dqnLossHistory: [],
-    dqnEpisodeRewards: [],
-    dqnRecentWins: [],
-    trainingTargetEpisodes: 300,
-    isTrainingActive: false,
-
-    evalResults: null,
-    evalTargetRounds: 50,
-
-    isShowtime: false,
+    training: NO_TRAINING,
+    weights: { ...DEFAULT_REWARD_WEIGHTS },
+    learningRate: DEFAULT_DQN_CONFIG.learningRate,
+    view3D: true,
+    muted: false,
 
     setMode: (mode) => {
-      if (mode === 'dojo') {
-        globalKeyboardController.attach();
-        set({
-          mode,
-          redPolicy: 'human',
-          bluePolicy: 'dqn',
-          speed: 1,
-          isShowtime: false,
-          maxSteps: 800,
-        });
-      } else if (mode === 'train') {
-        globalKeyboardController.detach();
-        set({
-          mode,
-          redPolicy: 'dqn',
-          bluePolicy: 'expert',
-          speed: 20,
-          isShowtime: false,
-          maxSteps: 600,
-        });
-      } else if (mode === 'eval') {
-        globalKeyboardController.detach();
-        set({
-          mode,
-          redPolicy: 'dqn',
-          bluePolicy: 'tabular',
-          speed: 20,
-          isShowtime: false,
-          maxSteps: 600,
-        });
-      } else if (mode === 'showtime') {
-        globalKeyboardController.detach();
-        set({
-          mode,
-          redPolicy: 'dqn',
-          bluePolicy: 'expert',
-          speed: 1,
-          isShowtime: true,
-          maxSteps: 1200,
-        });
-      }
+      if (mode === get().mode) return;
+      const cast: Record<RoboMode, Partial<FightState>> = {
+        fight: { redWho: 'human', blueWho: 'rookie', runState: 'idle' },
+        train: { redWho: 'mine', blueWho: 'contender', runState: 'running' },
+        test: { runState: 'paused' },
+        watch: { redWho: 'champion', blueWho: 'table', runState: 'running' },
+      };
+      set({ mode, speed: 1, ...fresh(), ...cast[mode] });
+    },
+    setRed: (redWho) => set({ ...fresh(), redWho }),
+    setBlue: (blueWho) => set((s) => ({ ...fresh(), blueWho, runState: s.mode === 'fight' ? 'idle' : s.runState })),
+    setSpeed: (speed) => set({ speed }),
+    setView3D: (view3D) => set({ view3D }),
+    setMuted: (muted) => {
+      setMuted(muted);
+      set({ muted });
     },
 
-    setRedPolicy: (p) => {
-      if (p === 'human') globalKeyboardController.attach();
-      else if (get().bluePolicy !== 'human') globalKeyboardController.detach();
-      set({ redPolicy: p });
+    play: () => {
+      if (get().matchOver) set(fresh());
+      if (get().runState === 'idle' || get().matchOver) sound.bell();
+      set({ runState: 'running' });
     },
-
-    setBluePolicy: (p) => {
-      if (p === 'human') return;
-      set({ bluePolicy: p });
-    },
-
-    dispatchHumanAction: (action) => {
-      const state = get();
-      if (state.runState !== 'running') {
-        set({ runState: 'running', queuedHumanAction: action });
-      } else {
-        set({ queuedHumanAction: action });
-      }
-    },
+    pause: () => set({ runState: 'paused' }),
+    newMatch: () => set({ ...fresh(), runState: get().mode === 'fight' ? 'idle' : 'running' }),
 
     step: () => {
-      const state = get();
-      const {
-        red,
-        blue,
-        redPolicy,
-        bluePolicy,
-        dqnAgent,
-        redTabularAgent,
-        blueTabularAgent,
-        stepCount,
-        maxSteps,
-        round,
-        redWins,
-        blueWins,
-        draws,
-        roundRewards,
-        announceTimer,
-        isShowtime,
-        redHitsThisRound,
-        blueHitsThisRound,
-        rewardWeights,
-        mode,
-        dqnEpisodeRewards,
-        dqnRecentWins,
-        dqnLossHistory,
-        queuedHumanAction,
-      } = state;
-
-      if (announceTimer > 0) {
-        set({ announceTimer: announceTimer - 1 });
-        if (announceTimer <= 1) {
-          resetRound(red, blue);
-          set({
-            red: { ...red },
-            blue: { ...blue },
-            stepCount: 0,
-            lastWinner: null,
-            redHitsThisRound: 0,
-            blueHitsThisRound: 0,
-          });
-        }
-        return;
-      }
-
-      // 1. Determine action for RED fighter
-      let redAction: Action;
-      let redQVals = [0, 0, 0, 0, 0, 0];
-      const redObs = extractObservation(red, blue);
-      const redDiscState = discretizeState(red, blue);
-
-      if (redPolicy === 'human') {
-        if (queuedHumanAction) {
-          redAction = queuedHumanAction;
-          set({ queuedHumanAction: null });
-        } else {
-          redAction = globalKeyboardController.getAction(red, blue);
-        }
-      } else if (redPolicy === 'dqn') {
-        const isGreedy = mode === 'dojo' || mode === 'eval';
-        const dqnDecision = dqnAgent.chooseAction(redObs, isGreedy, red, blue);
-        redAction = dqnDecision.action;
-        redQVals = dqnDecision.qValues;
-      } else if (redPolicy === 'expert') {
-        redAction = expertAction(red, blue);
-        const redActIdx = ACTIONS.indexOf(redAction as any);
-        redQVals = [0.1, 0.1, 0.1, 0.1, 0.1, 0.1];
-        if (redActIdx >= 0) redQVals[redActIdx] = 1.0;
-      } else {
-        redAction = redTabularAgent.chooseAction(redDiscState, red, blue);
-        redQVals = [0, 1, 2, 3, 4, 5].map((a) => redTabularAgent.getQ(redDiscState, a));
-      }
-
-      // 2. Determine action for BLUE fighter
-      let blueAction: Action;
-      let blueQVals = [0, 0, 0, 0, 0, 0];
-      const blueObs = extractObservation(blue, red);
-      const blueDiscState = discretizeState(blue, red);
-
-      if (bluePolicy === 'dqn') {
-        const isGreedy = mode === 'dojo' || mode === 'eval';
-        const dqnDecision = dqnAgent.chooseAction(blueObs, isGreedy, blue, red);
-        blueAction = dqnDecision.action;
-        blueQVals = dqnDecision.qValues;
-      } else if (bluePolicy === 'expert') {
-        blueAction = expertAction(blue, red);
-        const blueActIdx = ACTIONS.indexOf(blueAction as any);
-        blueQVals = [0.1, 0.1, 0.1, 0.1, 0.1, 0.1];
-        if (blueActIdx >= 0) blueQVals[blueActIdx] = 1.0;
-      } else {
-        blueAction = blueTabularAgent.chooseAction(blueDiscState, blue, red);
-        blueQVals = [0, 1, 2, 3, 4, 5].map((a) => blueTabularAgent.getQ(blueDiscState, a));
-      }
-
-      state.lastRedQValues = redQVals;
-      state.lastBlueQValues = blueQVals;
-      state.lastRedAction = redAction;
-      state.lastBlueAction = blueAction;
-
-      // 3. Step physics and collision simulation
-      const result = stepArena(red, blue, redAction, blueAction, rewardWeights);
-
-      // 4. Update Tabular Q-Learning agents if active
-      if (redPolicy === 'tabular') {
-        const newRedDiscState = discretizeState(red, blue);
-        const redActionIdx = ACTIONS.indexOf(redAction as any);
-        if (redActionIdx >= 0) {
-          redTabularAgent.update(redDiscState, redActionIdx, result.redReward, newRedDiscState, result.roundOver, red, blue);
-        }
-      }
-      if (bluePolicy === 'tabular') {
-        const newBlueDiscState = discretizeState(blue, red);
-        const blueActionIdx = ACTIONS.indexOf(blueAction as any);
-        if (blueActionIdx >= 0) {
-          blueTabularAgent.update(blueDiscState, blueActionIdx, result.blueReward, newBlueDiscState, result.roundOver, blue, red);
-        }
-      }
-
-      // 5. Update DQN Agent if active and training
-      if (redPolicy === 'dqn') {
-        const newRedObs = extractObservation(red, blue);
-        const redActionIdx = ACTIONS.indexOf(redAction as any);
-        if (redActionIdx >= 0) {
-          dqnAgent.storeTransition(redObs, redActionIdx, result.redReward, newRedObs, result.roundOver, red, blue);
-        }
-
-        if (true) {
-          const trainRes = dqnAgent.trainStep();
-          if (trainRes && trainRes.loss > 0) {
-            dqnLossHistory.push(trainRes.loss);
-            if (dqnLossHistory.length > 100) dqnLossHistory.shift();
-          }
-        }
-      } else if (bluePolicy === 'dqn') {
-        const newBlueObs = extractObservation(blue, red);
-        const blueActionIdx = ACTIONS.indexOf(blueAction as any);
-        if (blueActionIdx >= 0) {
-          dqnAgent.storeTransition(blueObs, blueActionIdx, result.blueReward, newBlueObs, result.roundOver, blue, red);
-        }
-
-        if (true) {
-          const trainRes = dqnAgent.trainStep();
-          if (trainRes && trainRes.loss > 0) {
-            dqnLossHistory.push(trainRes.loss);
-            if (dqnLossHistory.length > 100) dqnLossHistory.shift();
-          }
-        }
-      }
-
-      const newRedHits = redHitsThisRound + (result.redLanded ? 1 : 0);
-      const newBlueHits = blueHitsThisRound + (result.blueLanded ? 1 : 0);
-      const newStepCount = stepCount + 1;
-      let roundOver = result.roundOver || newStepCount >= maxSteps;
-      let winner = result.winner;
-
-      let lastHitEvent = state.lastHitEvent;
-      if (result.redLanded) {
-        lastHitEvent = {
-          id: ++hitEventCounter,
-          attacker: 'red',
-          target: 'blue',
-          damage: result.redDamage,
-          isCrit: result.redDamage >= 14,
-          isBlocked: result.redBlocked,
-          attackType: redAction === 'kick' ? 'kick' : 'punch',
-          x: (red.x + blue.x * 2) / 3,
-          timestamp: Date.now(),
-        };
-      } else if (result.blueLanded) {
-        lastHitEvent = {
-          id: ++hitEventCounter,
-          attacker: 'blue',
-          target: 'red',
-          damage: result.blueDamage,
-          isCrit: result.blueDamage >= 14,
-          isBlocked: result.blueBlocked,
-          attackType: blueAction === 'kick' ? 'kick' : 'punch',
-          x: (blue.x + red.x * 2) / 3,
-          timestamp: Date.now(),
-        };
-      }
-
-      if (newStepCount >= maxSteps && !result.roundOver) {
-        if (red.hp > blue.hp) {
-          winner = 'red';
-        } else if (blue.hp > red.hp) {
-          winner = 'blue';
-        } else {
-          winner = 'draw';
-        }
-        roundOver = true;
-      }
-
-      if (roundOver) {
-        if (redPolicy === 'dqn' || bluePolicy === 'dqn') {
-          dqnAgent.decayEpsilon();
-          const dqnReward = redPolicy === 'dqn' ? red.roundReward : blue.roundReward;
-          dqnAgent.recentRewards.push(dqnReward);
-          if (dqnAgent.recentRewards.length > 20) dqnAgent.recentRewards.shift();
-
-          dqnEpisodeRewards.push(dqnReward);
-          if (dqnEpisodeRewards.length > 150) dqnEpisodeRewards.shift();
-
-          const dqnWon = (redPolicy === 'dqn' && winner === 'red') || (bluePolicy === 'dqn' && winner === 'blue');
-          dqnRecentWins.push(dqnWon);
-          if (dqnRecentWins.length > 30) dqnRecentWins.shift();
-        }
-
-        set({
-          lastHitEvent,
-          red: { ...red },
-          blue: { ...blue },
-          stepCount: newStepCount,
-          redHitsThisRound: newRedHits,
-          blueHitsThisRound: newBlueHits,
-          round: round + 1,
-          redWins: redWins + (winner === 'red' ? 1 : 0),
-          blueWins: blueWins + (winner === 'blue' ? 1 : 0),
-          draws: draws + (winner === 'draw' ? 1 : 0),
-          roundRewards: [...roundRewards, { red: red.roundReward, blue: blue.roundReward }],
-          lastWinner: winner,
-          announceTimer: mode === 'dojo' ? 25 : isShowtime ? 28 : 6,
-          lastRedQValues: redQVals,
-          lastBlueQValues: blueQVals,
-          lastRedAction: redAction,
-          lastBlueAction: blueAction,
-          dqnEpisodeRewards: [...dqnEpisodeRewards],
-          dqnRecentWins: [...dqnRecentWins],
-          dqnLossHistory: [...dqnLossHistory],
-        });
-
-        get().saveToPersistence();
-      } else {
-        set({
-          lastHitEvent,
-          red: { ...red },
-          blue: { ...blue },
-          stepCount: newStepCount,
-          redHitsThisRound: newRedHits,
-          blueHitsThisRound: newBlueHits,
-          lastRedQValues: redQVals,
-          lastBlueQValues: blueQVals,
-          lastRedAction: redAction,
-          lastBlueAction: blueAction,
-        });
-      }
-    },
-
-    play: () => set({ runState: 'running' }),
-    pause: () => {
-      set({ runState: 'paused' });
-      get().saveToPersistence();
-    },
-
-    reset: () => {
-      const red = createFighter(150, 1);
-      const blue = createFighter(ARENA_WIDTH - 150, -1);
-      set({
-        lastHitEvent: null,
-        red,
-        blue,
-        round: 1,
-        stepCount: 0,
-        redWins: 0,
-        blueWins: 0,
-        draws: 0,
-        roundRewards: [],
-        runState: 'idle',
-        lastWinner: null,
-        announceTimer: 0,
-        redHitsThisRound: 0,
-        blueHitsThisRound: 0,
-      });
-    },
-
-    resetAgents: () => {
-      const { epsilon, alpha, gamma, dqnConfig, useExpertStart } = get();
-      const redTabular = new FightAgent(epsilon, alpha, gamma);
-      const blueTabular = new FightAgent(epsilon, alpha, gamma);
-      const dqnAgent = new DQNAgent(dqnConfig);
-
-      if (useExpertStart) {
-        warmStartAgent(redTabular, 150);
-        warmStartAgent(blueTabular, 150);
-        warmStartDQNAgent(dqnAgent, 35);
-      }
-
-      set({
-        redTabularAgent: redTabular,
-        blueTabularAgent: blueTabular,
-        dqnAgent,
-        round: 1,
-        stepCount: 0,
-        redWins: 0,
-        blueWins: 0,
-        draws: 0,
-        roundRewards: [],
-        lastWinner: null,
-        announceTimer: 0,
-        dqnLossHistory: [],
-        dqnEpisodeRewards: [],
-        dqnRecentWins: [],
-      });
-    },
-
-    setSpeed: (s) => set({ speed: s }),
-    setEpsilon: (v) => {
-      const { redTabularAgent, blueTabularAgent, dqnAgent } = get();
-      redTabularAgent.epsilon = v;
-      blueTabularAgent.epsilon = v;
-      dqnAgent.epsilon = v;
-      set({ epsilon: v });
-    },
-    setAlpha: (v) => {
-      get().redTabularAgent.alpha = v;
-      get().blueTabularAgent.alpha = v;
-      set({ alpha: v });
-    },
-    setGamma: (v) => {
-      get().redTabularAgent.gamma = v;
-      get().blueTabularAgent.gamma = v;
-      set({ gamma: v });
-    },
-    setUseExpertStart: (v) => set({ useExpertStart: v }),
-    setShowtime: (v) => set({ isShowtime: v, maxSteps: v ? 1500 : 800 }),
-
-    setRewardWeights: (weights) => {
-      set({ rewardWeights: { ...get().rewardWeights, ...weights } });
-    },
-
-    setDQNConfig: (config) => {
-      const updated = { ...get().dqnConfig, ...config };
-      get().dqnAgent.config = updated;
-      set({ dqnConfig: updated });
-    },
-
-    setTrainingTargetEpisodes: (episodes) => set({ trainingTargetEpisodes: episodes }),
-
-    warmStartDQN: () => {
-      const { dqnAgent } = get();
-      warmStartDQNAgent(dqnAgent, 45);
-      set({ dqnAgent });
-    },
-
-    startTrainingStudio: () => {
-      set({
-        isTrainingActive: true,
-        runState: 'running',
-        mode: 'train',
-        redPolicy: 'dqn',
-        bluePolicy: 'expert',
-        speed: 20,
-      });
-    },
-
-    stopTrainingStudio: () => {
-      set({
-        isTrainingActive: false,
-        runState: 'paused',
-      });
-    },
-
-    runBenchmark: (targetRounds = 40, opponentPolicy: FighterPolicy = 'tabular') => {
-      const { dqnAgent, redTabularAgent } = get();
-      const red = createFighter(150, 1);
-      const blue = createFighter(ARENA_WIDTH - 150, -1);
-      let rWins = 0,
-        bWins = 0,
-        dr = 0;
-      let totalRedHp = 0,
-        totalBlueHp = 0;
-
-      for (let ep = 0; ep < targetRounds; ep++) {
+      const s = get();
+      const { red, blue } = s;
+      if (s.announceTimer > 0) {
+        if (s.announceTimer > 1) return set({ announceTimer: s.announceTimer - 1 });
+        if (s.matchOver) return s.mode === 'fight' ? set({ runState: 'paused', announceTimer: 1 }) : set(fresh());
         resetRound(red, blue);
-        let s = 0;
-        let resolvedWinner: 'red' | 'blue' | 'draw' | null = null;
-
-        while (s < 500) {
-          const redObs = extractObservation(red, blue);
-          const redAction = dqnAgent.chooseAction(redObs, true, red, blue).action;
-
-          let blueAction: Action;
-          if (opponentPolicy === 'expert') {
-            blueAction = expertAction(blue, red);
-          } else {
-            const blueDisc = discretizeState(blue, red);
-            blueAction = redTabularAgent.chooseAction(blueDisc, blue, red);
-          }
-
-          const res = stepArena(red, blue, redAction, blueAction);
-          s++;
-          if (res.roundOver) {
-            resolvedWinner = res.winner;
-            break;
-          }
-        }
-
-        // Fixed timeout evaluation bug: resolve winner by remaining HP if 500-step limit reached
-        if (!resolvedWinner) {
-          if (red.hp > blue.hp) resolvedWinner = 'red';
-          else if (blue.hp > red.hp) resolvedWinner = 'blue';
-          else resolvedWinner = 'draw';
-        }
-
-        if (resolvedWinner === 'red') rWins++;
-        else if (resolvedWinner === 'blue') bWins++;
-        else dr++;
-
-        totalRedHp += red.hp;
-        totalBlueHp += blue.hp;
+        if (s.mode === 'fight') sound.bell();
+        return set({ announceTimer: 0, lastWinner: null, round: s.round + 1, red: { ...red }, blue: { ...blue } });
       }
 
-      set({
-        evalResults: {
-          totalRounds: targetRounds,
-          redPolicy: 'dqn',
-          bluePolicy: opponentPolicy,
-          redWins: rWins,
-          blueWins: bWins,
-          draws: dr,
-          avgRedHpRemaining: Math.round(totalRedHp / targetRounds),
-          avgBlueHpRemaining: Math.round(totalBlueHp / targetRounds),
-        },
-      });
+      const r = s.redWho === 'human' ? { action: globalKeyboardController.getAction(red), q: null } : think(s.redWho, red, blue);
+      const b = think(s.blueWho, blue, red);
+      const res = stepArena(red, blue, r.action, b.action);
+
+      const loud = s.speed <= 2 && (s.mode === 'fight' || s.mode === 'watch');
+      let hit = s.lastHitEvent;
+      for (const side of ['red', 'blue'] as const) {
+        const landed = side === 'red' ? res.redLanded : res.blueLanded;
+        const dodged = side === 'red' ? res.blueEvaded : res.redEvaded;
+        if (dodged && loud) sound.dodge();
+        if (!landed) continue;
+        const attackType = (side === 'red' ? res.redStrike : res.blueStrike)!;
+        const isBlocked = side === 'red' ? res.redBlocked : res.blueBlocked;
+        hit = { id: ++hits, attacker: side, attackType, isBlocked, isCrit: attackType === 'kick' && !isBlocked };
+        if (loud) sound[isBlocked ? 'block' : attackType]();
+      }
+
+      const next: Partial<FightState> = {
+        red: { ...red }, blue: { ...blue }, lastHitEvent: hit, redQ: r.q, blueQ: b.q, redAction: red.lastAction, blueAction: blue.lastAction,
+      };
+      if (res.roundOver) {
+        next.redWins = s.redWins + (res.winner === 'red' ? 1 : 0);
+        next.blueWins = s.blueWins + (res.winner === 'blue' ? 1 : 0);
+        next.lastWinner = res.winner;
+        next.byTime = res.timeUp;
+        next.matchOver = Math.max(next.redWins, next.blueWins) >= ROUNDS_TO_WIN;
+        next.announceTimer = s.mode === 'fight' ? 34 : 24;
+        if (s.mode === 'fight') sound[res.winner === 'red' ? 'win' : 'lose']();
+      }
+      set(next);
     },
 
-    exportDQNModel: () => {
-      return get().dqnAgent.exportToJSON('RoboDojo-Trained-Agent');
+    startTraining: () => {
+      const { weights, learningRate, training } = get();
+      set({ training: { ...training, running: true } });
+      tell({ type: 'start', weights, learningRate });
+    },
+    pauseTraining: () => {
+      set({ training: { ...get().training, running: false } });
+      tell({ type: 'pause' });
+      save();
+    },
+    forgetTraining: () => {
+      tell({ type: 'reset' });
+      brainOf('mine')!.loadParams(new DQNAgent({ bufferCapacity: 1 }).qNetwork.params, 0);
+      set({ training: NO_TRAINING, ...fresh() });
+      save();
+    },
+    setWeights: (w) => {
+      const weights = { ...get().weights, ...w };
+      set({ weights });
+      if (worker) tell({ type: 'settings', weights, learningRate: get().learningRate });
+    },
+    setLearningRate: (learningRate) => {
+      set({ learningRate });
+      if (worker) tell({ type: 'settings', weights: get().weights, learningRate });
     },
 
-    importDQNModel: (jsonString: string) => {
-      const result = get().dqnAgent.importFromJSON(jsonString);
+    exportRobot: () => brainOf('mine')!.exportToJSON('My robot'),
+    importRobot: (json) => {
+      const mine = brainOf('mine')!;
+      const result = mine.importFromJSON(json);
       if (result.success) {
-        set({
-          dqnConfig: { ...get().dqnAgent.config },
-          epsilon: get().dqnAgent.epsilon,
-        });
+        const rounds = mine.episodesTrained;
+        tell({ type: 'load', params: Array.from(mine.qNetwork.params), rounds });
+        set({ training: { ...NO_TRAINING, rounds }, ...fresh() });
+        save();
       }
       return result;
     },
-
-    loadPresetDQN: (preset: 'balanced' | 'aggressive' | 'defensive') => {
-      const { dqnAgent } = get();
-      dqnAgent.reset();
-
-      if (preset === 'aggressive') {
-        set({
-          rewardWeights: {
-            aggression: 2.2,
-            survival: 0.6,
-            defense: 0.5,
-            spacing: 1.5,
-            winBonus: 1.5,
-          },
-        });
-      } else if (preset === 'defensive') {
-        set({
-          rewardWeights: {
-            aggression: 0.8,
-            survival: 2.0,
-            defense: 2.5,
-            spacing: 0.8,
-            winBonus: 1.0,
-          },
-        });
-      } else {
-        set({
-          rewardWeights: { ...DEFAULT_REWARD_WEIGHTS },
-        });
-      }
-
-      warmStartDQNAgent(dqnAgent, 35);
-      set({ dqnAgent });
-      get().saveToPersistence();
-    },
-
-    loadFromPersistence: async () => {
+    restore: async () => {
       const saved = await persistenceService.loadDQN();
-      if (!saved) return;
-
-      try {
-        const { dqnAgent } = get();
-        if (saved.serializedJson) {
-          dqnAgent.importFromJSON(saved.serializedJson);
-        }
-
-        set({
-          redWins: saved.redWins ?? 0,
-          blueWins: saved.blueWins ?? 0,
-          draws: saved.draws ?? 0,
-          round: saved.round ?? 1,
-          dqnEpisodeRewards: saved.dqnEpisodeRewards || [],
-          dqnRecentWins: saved.dqnRecentWins || [],
-          rewardWeights: saved.rewardWeights || { ...DEFAULT_REWARD_WEIGHTS },
-          dqnAgent,
-        });
-      } catch (err) {
-        console.warn('Failed to restore DQN model state:', err);
-      }
+      const mine = brainOf('mine')!;
+      // Robots saved before the rules changed cannot be used, so they are quietly left behind.
+      if (!saved?.serializedJson || !mine.importFromJSON(saved.serializedJson).success || !mine.episodesTrained) return;
+      const rounds = mine.episodesTrained;
+      tell({ type: 'load', params: Array.from(mine.qNetwork.params), rounds });
+      set({ training: { ...NO_TRAINING, rounds, tests: saved.tests ?? [] }, weights: { ...DEFAULT_REWARD_WEIGHTS, ...saved.rewardWeights } });
     },
-
-    saveToPersistence: async () => {
-      const { dqnAgent, redWins, blueWins, draws, round, dqnEpisodeRewards, dqnRecentWins, rewardWeights } = get();
-      if (!dqnAgent) return;
-
-      const serializedJson = dqnAgent.exportToJSON('RoboDojo-Trained-Agent');
-      await persistenceService.saveDQN({
-        serializedJson,
-        redWins,
-        blueWins,
-        draws,
-        round,
-        dqnEpisodeRewards,
-        dqnRecentWins,
-        rewardWeights,
-        timestamp: Date.now(),
-      });
-    },
-
-    view3D: true,
-    setView3D: (v) => set({ view3D: v }),
-    toggle3D: () => set({ view3D: !get().view3D }),
   };
 });
-
-if (typeof window !== 'undefined') {
-  useFightStore.getState().loadFromPersistence();
-  window.addEventListener('beforeunload', () => {
-    useFightStore.getState().saveToPersistence();
-  });
-}
