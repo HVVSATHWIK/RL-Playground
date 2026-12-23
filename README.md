@@ -10,8 +10,12 @@
 
 - **Fight** a Rookie, a Contender, or the Champion, with a keyboard or on a phone.
 - **Train** your own robot from nothing. It fights in the background while you watch it improve, and in about 500 rounds (a few minutes) it usually beats the Contender.
+- **Earn belts.** Your robot moves from white to black by winning test fights against stronger opponents.
+- **Challenge a friend.** Your whole robot fits inside a link. They can open it on any device, fight it, or keep training a copy.
 - **Test** robots against each other over 100 rounds, with sides swapped to keep it fair.
 - **Watch** two robots fight in slow motion and see the score they give each move.
+
+Robots are saved in your own browser, and there is no account or server. To move one to another device, use its link or export it as a file.
 
 ## How it learns
 
