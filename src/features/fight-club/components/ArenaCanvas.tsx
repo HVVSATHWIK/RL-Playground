@@ -149,7 +149,7 @@ function drawRobot(ctx: CanvasRenderingContext2D, f: FighterState, color: string
 
 export function ArenaCanvas() {
   const ref = useRef<HTMLCanvasElement>(null);
-  const { red, blue, redWho, blueWho } = useFightStore();
+  const { red, blue, redWho, blueWho, me, guest } = useFightStore();
 
   useEffect(() => {
     const ctx = ref.current?.getContext('2d');
@@ -168,9 +168,10 @@ export function ArenaCanvas() {
     ctx.fillRect(0, FLOOR_Y, ARENA_WIDTH, CANVAS_H - FLOOR_Y);
     ctx.fillStyle = '#7d4929';
     for (let y = FLOOR_Y + 16; y < CANVAS_H; y += 18) ctx.fillRect(0, y, ARENA_WIDTH, 2);
-    drawRobot(ctx, red, '#ef4444', nameOf(redWho));
-    drawRobot(ctx, blue, '#3b82f6', nameOf(blueWho));
-  }, [red, blue, redWho, blueWho]);
+    const paint = (w: string, plain: string) => (w === 'mine' ? me.color : w === 'guest' ? guest?.color ?? plain : plain);
+    drawRobot(ctx, red, paint(redWho, '#ef4444'), nameOf(redWho));
+    drawRobot(ctx, blue, paint(blueWho, '#3b82f6'), nameOf(blueWho));
+  }, [red, blue, redWho, blueWho, me, guest]);
 
   return (
     <div className="flex h-full w-full items-end justify-center bg-[#9a5f38]">

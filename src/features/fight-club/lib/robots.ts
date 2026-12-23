@@ -8,7 +8,7 @@ import contender from '../brains/contender.json';
 import champion from '../brains/champion.json';
 import table from '../brains/table.json';
 
-export type RobotId = 'rookie' | 'contender' | 'champion' | 'mine' | 'table' | 'rules';
+export type RobotId = 'rookie' | 'contender' | 'champion' | 'mine' | 'guest' | 'table' | 'rules';
 
 export interface RobotInfo { id: RobotId; name: string; about: string }
 
@@ -17,6 +17,7 @@ export const ROBOTS: RobotInfo[] = [
   { id: 'contender', name: 'Contender', about: `Learned for ${contender.rounds} rounds, with a few slips` },
   { id: 'champion', name: 'Champion', about: `Learned for ${champion.rounds.toLocaleString('en')} rounds` },
   { id: 'mine', name: 'Your robot', about: 'The one you train' },
+  { id: 'guest', name: 'Challenger', about: 'Came from a link' },
   { id: 'table', name: 'Table robot', about: 'Learns with a table of numbers, no network' },
   { id: 'rules', name: 'Rule robot', about: 'Follows rules a person wrote, learns nothing' },
 ];
@@ -35,7 +36,7 @@ export function brainOf(id: RobotId): DQNAgent | null {
   let agent = loaded.get(id);
   if (!agent) {
     agent = new DQNAgent({ bufferCapacity: 1 });
-    if (id !== 'mine') {
+    if (id !== 'mine' && id !== 'guest') {
       agent.loadParams(LEVELS[id].brain.params, LEVELS[id].brain.rounds);
       agent.epsilon = LEVELS[id].slips;
     }
@@ -55,8 +56,8 @@ export function think(id: RobotId, self: FighterState, opp: FighterState, handic
     const t = tableAgent.chooseAction(self, opp);
     return { action: t.action, q: t.qValues };
   }
-  const t = brainOf(id)!.chooseAction(self, opp, !handicap || id === 'mine');
-  const pauses = id === 'mine' || !handicap ? 0 : LEVELS[id].pauses;
+  const t = brainOf(id)!.chooseAction(self, opp, !handicap || id === 'mine' || id === 'guest');
+  const pauses = id === 'mine' || id === 'guest' || !handicap ? 0 : LEVELS[id].pauses;
   return { action: pauses && canAct(self) && Math.random() < pauses ? 'idle' : t.action, q: t.qValues };
 }
 

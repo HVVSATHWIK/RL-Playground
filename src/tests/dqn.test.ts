@@ -9,6 +9,9 @@ import { stepArena } from '../features/fight-club/lib/arena';
 import { DRILLS, expertAction, randomAction } from '../features/fight-club/lib/expertPolicy';
 import { Trainer, duel } from '../features/fight-club/lib/trainer';
 import { ROBOTS, think } from '../features/fight-club/lib/robots';
+import { robotFromLink, robotToLink } from '../features/fight-club/lib/share';
+import { beltFor } from '../features/fight-club/lib/belts';
+import { brainOf } from '../features/fight-club/lib/robots';
 import { KeyboardController } from '../features/fight-club/lib/keyboardController';
 
 describe('Network', () => {
@@ -192,6 +195,34 @@ describe('Robots that ship with the game', () => {
     const a = createFighter(300, 1), b = createFighter(380, -1);
     for (const r of ROBOTS) assert.ok([...ACTIONS, 'idle'].includes(think(r.id, a, b).action));
     assert.equal(NUM_ACTIONS, 6);
+  });
+});
+
+describe('Challenge links', () => {
+  const params = brainOf('champion')!.qNetwork.params;
+  const link = robotToLink({ name: 'Vajra ⚡', color: '#22c55e', belt: 5, rounds: 4000, params }, 'https://example.com/#old');
+
+  it('carries a robot that fights as well as the original', () => {
+    const got = robotFromLink(link.slice(link.indexOf('#')))!;
+    assert.deepEqual([got.name, got.color, got.belt, got.rounds], ['Vajra ⚡', '#22c55e', 5, 4000]);
+    assert.ok(link.length < 10000, `${link.length} characters`);
+    const copy = new DQNAgent({ bufferCapacity: 1 });
+    copy.loadParams(got.params, got.rounds);
+    const { wins } = duel((s, o) => copy.chooseAction(s, o, true).action, expertAction, 60);
+    assert.ok(wins >= 54, `${wins} of 60`);
+  });
+
+  it('ignores links that are broken or tampered with', () => {
+    for (const bad of ['', '#robot=', '#robot=abc', link.slice(link.indexOf('#'), -40), '#other=1']) assert.equal(robotFromLink(bad), null);
+  });
+});
+
+describe('Belts', () => {
+  it('need two good tests in a row', () => {
+    assert.equal(beltFor([1], undefined), 0);
+    assert.equal(beltFor([0.2, 1], undefined), 0);
+    assert.equal(beltFor([0.8, 0.55], undefined), 2);
+    assert.equal(beltFor([0.95, 1], 0.6), 6);
   });
 });
 

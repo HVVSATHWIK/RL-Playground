@@ -7,11 +7,16 @@
 const DB_NAME = 'RoboDojo_ML_Playground_DB';
 const DB_VERSION = 1;
 
-export interface StoredDQNData {
-  serializedJson: string;
+export interface StoredRobot {
+  id: string;
+  name: string;
+  color: string;
+  belt: number;
+  /** The robot itself, in the same format as a saved file. */
+  brain: string;
   tests: { round: number; wins: number }[];
-  rewardWeights: any;
-  timestamp: number;
+  rewardWeights: Record<string, number>;
+  savedAt: number;
 }
 
 export interface StoredNNData {
@@ -79,28 +84,44 @@ class PersistenceService {
     return this.dbPromise;
   }
 
-  // --- Robo-Dojo (DQN Agent) Methods ---
-  async saveDQN(data: StoredDQNData): Promise<void> {
+  // --- Robo-Dojo: every robot this person has trained ---
+  async saveRobot(robot: StoredRobot): Promise<void> {
     try {
       const db = await this.getDB();
-      const tx = db.transaction('dqn', 'readwrite');
-      tx.objectStore('dqn').put(data, 'dqn_checkpoint');
+      const store = db.transaction('dqn', 'readwrite').objectStore('dqn');
+      store.put(robot, `robot:${robot.id}`);
+      store.put(robot.id, 'active');
     } catch (err) {
-      console.warn('Failed to persist DQN weights to IndexedDB:', err);
+      console.warn('Could not save the robot in this browser:', err);
     }
   }
 
-  async loadDQN(): Promise<StoredDQNData | null> {
+  async deleteRobot(id: string): Promise<void> {
     try {
       const db = await this.getDB();
-      return new Promise((resolve) => {
-        const tx = db.transaction('dqn', 'readonly');
-        const req = tx.objectStore('dqn').get('dqn_checkpoint');
-        req.onsuccess = () => resolve(req.result || null);
-        req.onerror = () => resolve(null);
-      });
+      db.transaction('dqn', 'readwrite').objectStore('dqn').delete(`robot:${id}`);
     } catch {
-      return null;
+      // Nothing was stored, so there is nothing to delete.
+    }
+  }
+
+  async loadRobots(): Promise<{ robots: StoredRobot[]; active: string | null }> {
+    const ask = <T,>(req: IDBRequest<T>) => new Promise<T>((ok, no) => { req.onsuccess = () => ok(req.result); req.onerror = () => no(req.error); });
+    try {
+      const db = await this.getDB();
+      const store = db.transaction('dqn', 'readonly').objectStore('dqn');
+      const [robots, active, old] = await Promise.all([
+        ask(store.getAll(IDBKeyRange.bound('robot:', 'robot:\uffff'))) as Promise<StoredRobot[]>,
+        ask(store.get('active')) as Promise<string | undefined>,
+        // Before robots had names, there was only one.
+        ask(store.get('dqn_checkpoint')) as Promise<{ serializedJson?: string; tests?: StoredRobot['tests']; rewardWeights?: Record<string, number> } | undefined>,
+      ]);
+      if (!robots.length && old?.serializedJson && old.tests) {
+        robots.push({ id: 'first', name: 'My robot', color: '#ef4444', belt: 0, brain: old.serializedJson, tests: old.tests, rewardWeights: old.rewardWeights ?? {}, savedAt: 0 });
+      }
+      return { robots: robots.sort((a, b) => b.savedAt - a.savedAt), active: active ?? null };
+    } catch {
+      return { robots: [], active: null };
     }
   }
 

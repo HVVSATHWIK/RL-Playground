@@ -15,7 +15,7 @@ export function FightStats() {
     <div className="px-4 py-3">
       <p className="mb-2 text-sm">
         <strong>What {nameOf(who)} is thinking.</strong>{' '}
-        <span className="text-soft">{q ? 'Taller means it expects a better result from that move.' : blueWho === 'rules' || who === 'rules' ? 'This one follows rules, so there are no scores to show.' : 'Scores appear when the fight starts.'}</span>
+        <span className="text-soft">{q ? 'Taller means it expects a better result from that move.' : blueWho === 'rules' || who === 'rules' ? 'This one follows rules, so there are no scores to show.' : mode === 'train' ? 'Scores appear when training starts.' : 'Scores appear when the fight starts.'}</span>
       </p>
       <div className="grid grid-cols-6 gap-2">
         {ACTIONS.map((a, i) => {
